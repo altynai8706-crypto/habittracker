@@ -21,6 +21,9 @@
   let dayTimer;
   const noteDrafts = new Map();
   const notes = $("day-notes");
+  let selectedWeek = weekStart(activeDate);
+  const reflectionDrafts = new Map();
+  const reflectionFields = ["win", "worked", "improve"];
 
   function message(id, text = "") {
     $(id).textContent = text;
@@ -39,7 +42,7 @@
   function validState(value) {
     if (!value || !Array.isArray(value.categories) || !Array.isArray(value.entries)) return false;
     const categories = [...builtInCategories, ...value.categories];
-    return validHistory(value) && value.categories.every(item => typeof item === "string" && item.trim()) &&
+    return validReflections(value.reflections) && validHistory(value) && value.categories.every(item => typeof item === "string" && item.trim()) &&
       new Set(categories.map(item => item.trim().toLocaleLowerCase("ru"))).size === categories.length &&
       new Set(value.entries.map(item => item && item.id)).size === value.entries.length &&
       value.entries.every(item => item && typeof item.id === "string" && item.id &&
@@ -66,6 +69,184 @@
   function localDate(now = new Date()) {
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   }
+
+  function dateObject(key) {
+    const [year, month, day] = key.split("-").map(Number);
+    const result = new Date(0);
+    result.setFullYear(year, month - 1, day);
+    result.setHours(12, 0, 0, 0);
+    return result;
+  }
+
+  function shiftDate(key, offset) {
+    const result = dateObject(key);
+    result.setDate(result.getDate() + offset);
+    return localDate(result);
+  }
+
+  function weekStart(key) {
+    return shiftDate(key, -((dateObject(key).getDay() + 6) % 7));
+  }
+
+  function formatDate(key) {
+    return dateObject(key).toLocaleDateString("ru-RU", { day: "numeric", month: "short", year: "numeric" });
+  }
+
+  function validReflections(value) {
+    return value === undefined || (value && typeof value === "object" && !Array.isArray(value) &&
+      Object.entries(value).every(([key, fields]) => validDate(key) && weekStart(key) === key &&
+        fields && ["win", "worked", "improve"].every(field => typeof fields[field] === "string")));
+  }
+
+  function progressFor(key) {
+    if (key > activeDate) return { status: "future", total: 0, done: 0, percent: 0 };
+    if (key !== activeDate && !state.days?.[key]) return { status: "unknown", total: 0, done: 0, percent: 0 };
+    const day = dayState(key);
+    const entries = scheduledEntries(key === activeDate ? state.entries : day.entries, key);
+    const done = entries.filter(entry => day.completed.includes(entry.id)).length;
+    return { status: entries.length ? "planned" : "empty", total: entries.length, done,
+      percent: entries.length ? Math.round(done / entries.length * 100) : 0 };
+  }
+
+  function renderStatistics() {
+    const today = progressFor(activeDate);
+    $("statistics-today").textContent = `Сегодня · ${today.percent}% · Выполнено ${today.done} из ${today.total}` +
+      (today.total ? "" : ". На сегодня ничего не запланировано");
+    $("week-range").textContent = `${formatDate(selectedWeek)} — ${formatDate(shiftDate(selectedWeek, 6))}`;
+    $("next-week").disabled = selectedWeek >= weekStart(activeDate);
+    $("current-week").disabled = selectedWeek === weekStart(activeDate);
+    $("previous-week").disabled = selectedWeek <= "0001-01-08";
+    const chart = $("week-chart");
+    chart.replaceChildren();
+    let total = 0, done = 0, incomplete = false;
+    for (let offset = 0; offset < 7; offset++) {
+      const key = shiftDate(selectedWeek, offset);
+      const progress = progressFor(key);
+      total += progress.total;
+      done += progress.done;
+      incomplete ||= progress.status === "unknown";
+      const row = element("li");
+      const label = `${dayNames[dateObject(key).getDay()]} ${key.slice(8)}.${key.slice(5, 7)}`;
+      const track = element("div", "chart-track");
+      track.setAttribute("aria-hidden", "true");
+      const fill = element("div", "chart-fill");
+      fill.style.width = `${progress.percent}%`;
+      track.append(fill);
+      const detail = { future: "Ещё впереди", unknown: "Нет данных", empty: "Нет плана",
+        planned: `Выполнено ${progress.done} из ${progress.total}` }[progress.status];
+      row.append(element("span", "", label), track,
+        element("span", "", progress.status === "planned" ? `${progress.percent}%` : "—"),
+        element("span", "chart-detail", detail));
+      chart.append(row);
+    }
+    $("week-summary").textContent = `Итог недели · ${total ? Math.round(done / total * 100) : 0}% · Выполнено ${done} из ${total}` +
+      (!total ? ". Нет сохранённого плана за прошедшие дни и сегодня" : "") +
+      (incomplete ? ". По сохранённым дням" : "");
+    renderHabitCalendar();
+  }
+
+  function renderHabitCalendar() {
+    const dates = Array.from({ length: 21 }, (_, index) => shiftDate(activeDate, index - 20));
+    const habits = new Map();
+    // Later snapshots and then the live list provide the latest available name.
+    for (const key of dates) {
+      for (const entry of dayState(key).entries) if (entry.type === "habit") habits.set(entry.id, entry);
+    }
+    for (const entry of state.entries) if (entry.type === "habit") habits.set(entry.id, entry);
+    $("calendar-range").textContent = `${formatDate(dates[0])} — ${formatDate(activeDate)}`;
+    $("calendar-empty").hidden = habits.size > 0;
+    $("habit-calendar").hidden = habits.size === 0;
+    $("calendar-help").hidden = habits.size === 0;
+    const table = element("table", "habit-table");
+    table.append(element("caption", "", "Ежедневные отметки привычек"));
+    const head = element("thead");
+    const headings = element("tr");
+    const nameHeading = element("th", "", "Привычка");
+    nameHeading.scope = "col";
+    headings.append(nameHeading);
+    for (const key of dates) {
+      const heading = element("th", "", `${key.slice(8)}.${key.slice(5, 7)}`);
+      heading.scope = "col";
+      heading.setAttribute("aria-label", formatDate(key));
+      headings.append(heading);
+    }
+    head.append(headings);
+    const body = element("tbody");
+    for (const [id, habit] of habits) {
+      const row = element("tr");
+      const heading = element("th", "", habit.name);
+      heading.scope = "row";
+      row.append(heading);
+      for (const key of dates) {
+        const day = dayState(key);
+        const entries = key === activeDate ? scheduledEntries(state.entries, key) : scheduledEntries(day.entries, key);
+        const planned = entries.some(entry => entry.id === id && entry.type === "habit");
+        const status = key !== activeDate && !state.days?.[key] ? "unknown" :
+          !planned ? "off" : day.completed.includes(id) ? "done" : "missed";
+        const [symbol, label] = { unknown: ["?", "Нет данных"], off: ["—", "Не запланировано"],
+          done: ["✓", "Выполнено"], missed: ["○", "Не отмечено"] }[status];
+        const cell = element("td", `habit-${status}`, symbol);
+        const description = `${habit.name}, ${formatDate(key)}: ${label}`;
+        cell.setAttribute("aria-label", description);
+        cell.title = description;
+        row.append(cell);
+      }
+      body.append(row);
+    }
+    table.append(head, body);
+    $("habit-calendar").replaceChildren(table);
+  }
+
+  function reflectionFor(key) {
+    return reflectionDrafts.get(key) || state.reflections?.[key] || { win: "", worked: "", improve: "" };
+  }
+
+  function renderReflection() {
+    const fields = reflectionFor(selectedWeek);
+    for (const field of reflectionFields) {
+      $("reflection-" + field).value = fields[field];
+      $("reflection-" + field).readOnly = loadFailed;
+    }
+    renderReflectionStatus();
+  }
+
+  function renderReflectionStatus() {
+    $("reflection-status").textContent = loadFailed ? "Сохранение недоступно." : reflectionDrafts.size ?
+      "Есть несохранённый текст. Скопируйте его или повторите сохранение. До сохранения не закрывайте страницу." :
+      "Рефлексия сохраняется автоматически.";
+    $("retry-reflections").hidden = !reflectionDrafts.size || loadFailed;
+    const earlier = [...reflectionDrafts].filter(([key]) => key !== selectedWeek);
+    $("reflection-recovery").hidden = earlier.length === 0;
+    $("reflection-recovery-text").value = earlier.map(([key, fields]) =>
+      `Неделя с ${formatDate(key)}\nГлавная победа: ${fields.win}\nЧто получилось: ${fields.worked}\nЧто улучшить: ${fields.improve}`).join("\n\n");
+  }
+
+  function selectWeek(key) {
+    if (key > weekStart(activeDate)) return;
+    selectedWeek = key;
+    renderStatistics();
+    renderReflection();
+  }
+
+  $("previous-week").addEventListener("click", () => { ensureDay(); selectWeek(shiftDate(selectedWeek, -7)); });
+  $("next-week").addEventListener("click", () => { ensureDay(); selectWeek(shiftDate(selectedWeek, 7)); });
+  $("current-week").addEventListener("click", () => { ensureDay(); selectWeek(weekStart(activeDate)); });
+  for (const field of reflectionFields) {
+    const input = $("reflection-" + field);
+    input.addEventListener("beforeinput", () => { ensureDay(); });
+    input.addEventListener("input", event => {
+      const inserted = event.data;
+      const previousWeek = selectedWeek;
+      ensureDay();
+      if (selectedWeek !== previousWeek) {
+        if (typeof inserted !== "string") return;
+        input.value += inserted;
+      }
+      reflectionDrafts.set(selectedWeek, { ...reflectionFor(selectedWeek), [field]: input.value });
+      persist(state);
+    });
+  }
+  $("retry-reflections").addEventListener("click", () => { ensureDay(); persist(state); renderReflection(); });
 
   function scheduledEntries(entries, key) {
     const [year, month, day] = key.split("-").map(Number);
@@ -95,7 +276,9 @@
     for (const [draftDate, text] of noteDrafts) {
       days[draftDate] = { ...(days[draftDate] || dayState(draftDate, source)), notes: text };
     }
-    return { ...source, days };
+    const reflections = { ...source.reflections };
+    for (const [key, fields] of reflectionDrafts) reflections[key] = { ...fields };
+    return { ...source, days, reflections };
   }
 
   try {
@@ -117,12 +300,15 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
       state = saved;
       noteDrafts.clear();
+      reflectionDrafts.clear();
       message("storage-error");
       renderNoteStatus();
+      renderReflectionStatus();
       return true;
     } catch {
       message("storage-error", "Не удалось сохранить изменения. Введённый текст оставлен на странице. Проверьте свободное место и доступ к хранилищу браузера и попробуйте снова.");
       renderNoteStatus();
+      renderReflectionStatus();
       return false;
     }
   }
@@ -185,6 +371,7 @@
     if (loadNotes) notes.value = noteDrafts.has(activeDate) ? noteDrafts.get(activeDate) : day.notes;
     notes.readOnly = loadFailed;
     renderNoteStatus();
+    renderStatistics();
   }
 
   function changeDayEntry(id, field) {
@@ -216,9 +403,12 @@
   function ensureDay() {
     const key = localDate();
     if (key === activeDate) return false;
+    const previousWeek = weekStart(activeDate);
     activeDate = key;
+    if (weekStart(key) !== previousWeek || selectedWeek > weekStart(key)) selectedWeek = weekStart(key);
     if (!loadFailed) persist(state);
     renderToday(true);
+    renderReflection();
     message("day-message", "Новый день. Ваш план обновлён.");
     scheduleDayCheck();
     return true;
@@ -429,6 +619,7 @@
 
   if (!loadFailed) persist(state);
   renderToday(true);
+  renderReflection();
   scheduleDayCheck();
   renderCategories("Другое");
   renderEntries();

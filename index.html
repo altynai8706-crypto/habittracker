@@ -35,6 +35,38 @@
       </div>
       <button id="retry-notes" type="button" class="secondary" hidden>Повторить сохранение заметок</button>
     </section>
+    <section class="panel statistics-panel" aria-labelledby="statistics-title">
+      <h2 id="statistics-title">Статистика</h2>
+      <p id="statistics-today" class="day-progress" role="status"></p>
+      <p class="hint">Каждый шаг имеет значение. Можно продолжить в своём ритме.</p>
+      <h3>Неделя</h3>
+      <div class="actions week-navigation" aria-label="Выбор недели">
+        <button id="previous-week" type="button" class="secondary" aria-label="Предыдущая неделя">← Назад</button>
+        <button id="current-week" type="button" class="secondary">Текущая</button>
+        <button id="next-week" type="button" class="secondary" aria-label="Следующая неделя">Вперёд →</button>
+      </div>
+      <p id="week-range" class="week-range"></p>
+      <p id="week-summary" role="status"></p>
+      <ol id="week-chart" class="week-chart" aria-label="Выполнение плана по дням недели"></ol>
+      <h3 id="calendar-title">Привычки · 21 день</h3>
+      <p id="calendar-range" class="hint"></p>
+      <p id="calendar-help" class="hint">Прокрутите календарь вправо, чтобы увидеть все дни. ✓ Выполнено · ○ Не отмечено · — Не запланировано · ? Нет данных.</p>
+      <p id="calendar-empty" class="empty" hidden>Здесь появятся ваши привычки и их ежедневные отметки.</p>
+      <div id="habit-calendar" class="calendar-scroll" tabindex="0" role="region" aria-labelledby="calendar-title" aria-describedby="calendar-help"></div>
+      <h3>Рефлексия недели</h3>
+      <p class="hint">Что помогло вам на этой неделе? Заполните то, чем хочется поделиться с собой.</p>
+      <div class="reflection-fields">
+        <label for="reflection-win">Главная победа<textarea id="reflection-win" rows="2" aria-describedby="reflection-status"></textarea></label>
+        <label for="reflection-worked">Что получилось<textarea id="reflection-worked" rows="2" aria-describedby="reflection-status"></textarea></label>
+        <label for="reflection-improve">Что улучшить<textarea id="reflection-improve" rows="2" aria-describedby="reflection-status"></textarea></label>
+      </div>
+      <p id="reflection-status" class="hint" role="status"></p>
+      <div id="reflection-recovery" class="inset" hidden>
+        <label for="reflection-recovery-text">Несохранённая рефлексия других недель</label>
+        <textarea id="reflection-recovery-text" rows="6" readonly></textarea>
+      </div>
+      <button id="retry-reflections" type="button" class="secondary" hidden>Повторить сохранение</button>
+    </section>
     <section class="panel" aria-labelledby="form-title">
       <div class="section-heading"><span class="section-number" aria-hidden="true">01</span><h2 id="form-title">Новая запись</h2></div>
       <form id="entry-form" novalidate>

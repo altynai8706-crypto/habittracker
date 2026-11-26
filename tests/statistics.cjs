@@ -1,0 +1,271 @@
+// Run with node tests/statistics.cjs. Uses installed Chrome/Edge, no packages.
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { spawn } = require('node:child_process');
+const assert = require('node:assert/strict');
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+(async () => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'my-day-statistics-'));
+  const candidates = [process.env.MY_DAY_BROWSER,
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].filter(Boolean);
+  let browserPath;
+  for (const candidate of candidates) {
+    try { await fs.access(candidate); browserPath = candidate; break; } catch {}
+  }
+  assert.ok(browserPath, 'Set MY_DAY_BROWSER to an installed Chromium browser');
+  const browser = spawn(browserPath, ['--headless=new', '--disable-gpu', '--no-first-run',
+    '--no-default-browser-check', '--remote-debugging-pipe', `--user-data-dir=${profile}`, 'about:blank'],
+  { windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  try {
+    let sequence = 0;
+    let sessionId;
+    const pending = new Map();
+    const onMessage = data => {
+      const result = JSON.parse(data);
+      if (!result.id) return;
+      const job = pending.get(result.id);
+      if (!job) return;
+      pending.delete(result.id);
+      if (result.error) job.reject(Error(JSON.stringify(result.error))); else job.resolve(result.result);
+    };
+    let buffer = '';
+    browser.stdio[4].on('data', chunk => {
+      buffer += chunk.toString();
+      let end;
+      while ((end = buffer.indexOf('\0')) >= 0) {
+        const data = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        if (data) onMessage(data);
+      }
+    });
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++sequence;
+      const timer = setTimeout(() => { pending.delete(id); reject(Error(`Timed out: ${method}`)); }, 10000);
+      pending.set(id, { resolve: value => { clearTimeout(timer); resolve(value); },
+        reject: error => { clearTimeout(timer); reject(error); } });
+      browser.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + '\0');
+    });
+    const targets = await send('Target.getTargets');
+    const target = targets.targetInfos.find(target => target.type === 'page');
+    sessionId = (await send('Target.attachToTarget', { targetId: target.targetId, flatten: true })).sessionId;
+    const evaluate = async expression => {
+      const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails));
+      return result.result.value;
+    };
+    await send('Page.enable');
+    await send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Qyzylorda' });
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      window.testNow = sessionStorage.getItem('testNow') || '2026-11-26T12:00:00+05:00';
+      const NativeDate = Date;
+      window.Date = class extends NativeDate {
+        constructor(...args) { super(...(args.length ? args : [window.testNow])); }
+        static now() { return new NativeDate(window.testNow).getTime(); }
+      };
+      window.testErrors = [];
+      window.addEventListener('error', event => testErrors.push(event.message));
+    ` });
+    const url = pathToFileURL(path.resolve(__dirname, '../index.html')).href;
+    const waitForPage = async () => {
+      for (let i = 0; i < 100; i++) {
+        if (await evaluate(`document.readyState === 'complete' && !!document.querySelector('#week-chart li')`)) return;
+        await delay(50);
+      }
+      throw Error('Page did not render');
+    };
+    await send('Page.navigate', { url });
+    await waitForPage();
+    const reload = async () => {
+      await evaluate('window.location.reload()');
+      await delay(150);
+      await waitForPage();
+    };
+    const seed = async value => {
+      await evaluate(`localStorage.setItem('my-day.entries.v1', ${JSON.stringify(JSON.stringify(value))})`);
+      await reload();
+    };
+    const text = id => evaluate(`document.getElementById(${JSON.stringify(id)}).textContent`);
+    const click = id => evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
+    const setField = (id, value) => evaluate(`{
+      const input = document.getElementById(${JSON.stringify(id)});
+      input.value = ${JSON.stringify(value)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }`);
+    const entry = (id, extra = {}) => ({ id, type: 'habit', name: `Привычка ${id}`,
+      description: '', category: 'Другое', frequency: 'daily', days: [], date: '', ...extra });
+    const day = (entries, completed = []) => ({ entries, completed, priorities: [], notes: '' });
+    const readState = () => evaluate(`JSON.parse(localStorage.getItem('my-day.entries.v1'))`);
+    assert.match(await text('statistics-today'), /0%/);
+    assert.equal(await evaluate(`document.querySelectorAll('#week-chart li').length`), 7);
+
+    // Basic acceptance flow through the actual form, checkboxes and reload.
+    for (let i = 1; i <= 5; i++) {
+      await setField('entry-name', `Привычка ${i}`);
+      await click('save-entry');
+    }
+    await evaluate(`document.querySelectorAll('#today-list input[type=checkbox]')[0].click()`);
+    await evaluate(`document.querySelectorAll('#today-list input[type=checkbox]')[1].click()`);
+    assert.match(await text('statistics-today'), /40%/);
+    assert.match(await text('day-progress-text'), /40%/);
+    await evaluate(`document.querySelectorAll('#today-list input[type=checkbox]')[0].click()`);
+    assert.match(await text('statistics-today'), /20%/);
+    await reload();
+    assert.match(await text('statistics-today'), /20%/);
+    assert.equal(await evaluate(`document.querySelectorAll('#habit-calendar thead th').length`), 22);
+    await evaluate(`document.querySelector('#today-list input[type=checkbox]').focus()`);
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+    assert.match(await text('statistics-today'), /40%/);
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+    assert.match(await text('statistics-today'), /20%/);
+
+    // Editing or deleting a live record never changes an earlier snapshot.
+    const original = await readState();
+    original.days['2026-11-25'] = day(original.entries, [original.entries[0].id]);
+    await seed(original);
+    await evaluate(`document.querySelector('#entry-list button').click()`);
+    await setField('entry-description', 'Новое описание');
+    await click('save-entry');
+    assert.deepEqual((await readState()).days['2026-11-25'], original.days['2026-11-25']);
+    await evaluate(`document.querySelectorAll('#entry-list button')[1].click()`);
+    await click('confirm-delete');
+    assert.deepEqual((await readState()).days['2026-11-25'], original.days['2026-11-25']);
+
+    // Weighted totals, future records, missing history, deleted and duplicate names.
+    const a = entry('a');
+    const b = entry('b', { name: a.name });
+    const task = entry('task', { type: 'task', frequency: 'once', date: '2026-11-24' });
+    const future = entry('future', { type: 'task', frequency: 'once', date: '2026-11-27' });
+    const later = entry('later', { frequency: 'weekly', days: [5] });
+    const fixture = { categories: [], entries: [future, later], days: {
+      '2026-10-01': day([a], ['a']),
+      '2026-11-23': day([a], ['a']),
+      '2026-11-24': day([a, b, task], ['b']),
+      '2026-11-25': day([]),
+      // Even stored future records must not count.
+      '2026-11-27': day([future], ['future'])
+    } };
+    await seed(fixture);
+    assert.match(await text('week-summary'), /50% · Выполнено 2 из 4/);
+    assert.match(await text('week-chart'), /Ещё впереди/);
+    assert.match(await text('statistics-today'), /0% · Выполнено 0 из 0/);
+    assert.equal(await evaluate(`document.querySelectorAll('#habit-calendar tbody tr').length`), 3);
+    assert.equal(await evaluate(`document.querySelectorAll('#habit-calendar td.habit-done').length`), 2);
+    assert.ok(await evaluate(`document.querySelectorAll('#habit-calendar td.habit-unknown').length > 0`));
+    assert.ok(await evaluate(`document.querySelectorAll('#habit-calendar td.habit-missed').length > 0`));
+    assert.ok(await evaluate(`document.querySelectorAll('#habit-calendar td.habit-off').length > 0`));
+    await click('previous-week');
+    assert.match(await text('week-summary'), /По сохранённым дням/);
+    await click('current-week');
+    assert.equal(await evaluate(`document.getElementById('next-week').disabled`), true);
+
+    // Reflection isolation, special characters, clearing and failure recovery.
+    const reflection = 'Победа <>&\nПрогулка';
+    await setField('reflection-win', reflection);
+    await setField('reflection-worked', 'Маленькие шаги');
+    await setField('reflection-improve', 'Больше отдыха');
+    await click('previous-week');
+    assert.equal(await evaluate(`document.getElementById('reflection-win').value`), '');
+    await setField('reflection-win', 'Прошлая неделя');
+    await click('current-week');
+    assert.equal(await evaluate(`document.getElementById('reflection-win').value`), reflection);
+    await reload();
+    assert.equal(await evaluate(`document.getElementById('reflection-win').value`), reflection);
+    await setField('reflection-improve', '');
+    await reload();
+    assert.equal((await readState()).reflections['2026-11-23'].improve, '');
+    await evaluate(`window.realSetItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function() { throw Error('Quota'); }`);
+    await setField('reflection-win', 'Несохранённая победа');
+    assert.match(await text('reflection-status'), /несохранённый/);
+    assert.equal((await readState()).reflections['2026-11-23'].win, reflection);
+    await click('previous-week');
+    assert.equal(await evaluate(`document.getElementById('reflection-recovery').hidden`), false);
+    assert.match(await evaluate(`document.getElementById('reflection-recovery-text').value`), /Несохранённая победа/);
+    await evaluate('Storage.prototype.setItem = window.realSetItem');
+    await click('retry-reflections');
+    assert.equal((await readState()).reflections['2026-11-23'].win, 'Несохранённая победа');
+    assert.deepEqual((await readState()).days['2026-10-01'], fixture.days['2026-10-01']);
+
+    // A Monday rollover retains failed drafts under their original week.
+    await click('current-week');
+    await evaluate(`Storage.prototype.setItem = function() { throw Error('Quota'); }`);
+    await setField('reflection-worked', 'Перед сменой недели');
+    await evaluate(`window.testNow = '2026-11-30T00:00:01+05:00'; window.dispatchEvent(new Event('focus'));`);
+    assert.match(await text('week-range'), /30 нояб/);
+    assert.equal(await evaluate(`document.getElementById('reflection-worked').value`), '');
+    assert.match(await evaluate(`document.getElementById('reflection-recovery-text').value`), /Перед сменой недели/);
+    await evaluate('Storage.prototype.setItem = window.realSetItem');
+    await click('retry-reflections');
+    assert.equal((await readState()).reflections['2026-11-23'].worked, 'Перед сменой недели');
+    await setField('reflection-worked', 'Новая неделя');
+    assert.equal((await readState()).reflections['2026-11-30'].worked, 'Новая неделя');
+
+    // Small-screen geometry, full calendar and controls; capture visual evidence.
+    await evaluate(`window.testNow = '2026-11-26T12:00:00+05:00'; window.dispatchEvent(new Event('focus'));`);
+    await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: false });
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= 375'), true);
+    assert.equal(await evaluate(`document.querySelector('#habit-calendar tbody tr').children.length`), 22);
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll('button, textarea, select, input:not([type=checkbox])'))
+      .filter(el => el.getClientRects().length).every(el => el.getBoundingClientRect().height >= 44)`), true);
+    assert.equal(await evaluate(`document.getElementById('habit-calendar').scrollWidth > document.getElementById('habit-calendar').clientWidth`), true);
+    await evaluate(`document.getElementById('statistics-title').scrollIntoView()`);
+    const screenshot = await send('Page.captureScreenshot', { format: 'png' });
+    const screenshotPath = path.join(os.tmpdir(), 'my-day-statistics-mobile.png');
+    await fs.writeFile(screenshotPath, Buffer.from(screenshot.data, 'base64'));
+    console.log('Mobile screenshot:', screenshotPath);
+    await evaluate(`document.getElementById('calendar-title').scrollIntoView();
+      document.getElementById('habit-calendar').focus();`);
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 });
+    assert.equal(await evaluate(`getComputedStyle(document.getElementById('habit-calendar')).outlineStyle !== 'none'`), true);
+    const calendarScreenshot = await send('Page.captureScreenshot', { format: 'png' });
+    await fs.writeFile(path.join(os.tmpdir(), 'my-day-calendar-mobile.png'), Buffer.from(calendarScreenshot.data, 'base64'));
+    assert.deepEqual(await evaluate('window.testErrors'), []);
+
+    // Local year boundary and Sunday scheduling, including fallback input at rollover.
+    await evaluate(`window.testNow = '2026-12-31T23:59:59+05:00'; window.dispatchEvent(new Event('focus'));`);
+    assert.match(await text('week-range'), /28 дек.*3 янв/s);
+    await setField('reflection-win', 'Победа года');
+    await evaluate(`window.testNow = '2027-01-01T00:00:01+05:00'; window.dispatchEvent(new Event('focus'));`);
+    assert.equal(await evaluate(`document.getElementById('reflection-win').value`), 'Победа года');
+    assert.match(await text('calendar-range'), /12 дек.*1 янв/s);
+    await evaluate(`window.testNow = '2027-01-03T12:00:00+05:00';
+      sessionStorage.setItem('testNow', window.testNow); window.dispatchEvent(new Event('focus'));`);
+    await seed({ categories: [], entries: [entry('sunday', { frequency: 'weekly', days: [0] }),
+      entry('monday', { frequency: 'weekly', days: [1] })] });
+    assert.match(await text('statistics-today'), /Выполнено 0 из 1/);
+    await setField('reflection-win', 'Воскресенье');
+    await evaluate(`window.testNow = '2027-01-04T00:00:01+05:00';
+      const field = document.getElementById('reflection-win');
+      field.value += 'Новый ввод';
+      field.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'Новый ввод', inputType: 'insertText' }));`);
+    assert.equal((await readState()).reflections['2026-12-28'].win, 'Воскресенье');
+    assert.equal((await readState()).reflections['2027-01-04'].win, 'Новый ввод');
+    assert.match(await text('statistics-today'), /Выполнено 0 из 1/);
+    assert.equal(await evaluate(`document.querySelectorAll('#habit-calendar thead th').length`), 22);
+
+    // Invalid storage must remain intact, and writing must be disabled.
+    await evaluate(`localStorage.setItem('my-day.entries.v1', '{broken')`);
+    await reload();
+    assert.equal(await evaluate(`localStorage.getItem('my-day.entries.v1')`), '{broken');
+    assert.equal(await evaluate(`document.getElementById('reflection-win').readOnly`), true);
+    assert.equal(await evaluate(`document.getElementById('save-entry').disabled`), true);
+    assert.deepEqual(await evaluate('window.testErrors'), []);
+    console.log('PASS: form, progress, weekly totals, calendar, history, reflection, rollover, storage failure and 375px layout');
+    await send('Browser.close');
+  } finally {
+    browser.kill();
+    await delay(500);
+    if (path.dirname(profile) === os.tmpdir() && path.basename(profile).startsWith('my-day-statistics-')) {
+      await fs.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

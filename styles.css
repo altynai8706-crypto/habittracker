@@ -81,6 +81,26 @@ dialog .actions { margin-top: 22px; }
 .day-notes { margin-top: 24px; }
 #notes-recovery { margin: 16px 0; }
 #retry-notes { margin-top: 8px; }
+.statistics-panel { margin-bottom: 28px; min-width: 0; }
+.statistics-panel h3 { margin: 28px 0 12px; font-size: 17px; }
+.week-range { font-weight: 600; }
+.week-chart { list-style: none; padding: 0; display: grid; gap: 10px; }
+.week-chart li { display: grid; grid-template-columns: 82px minmax(0, 1fr) 42px; align-items: center; gap: 10px; font-size: 13px; }
+.week-chart .chart-detail { grid-column: 2 / -1; color: #647166; margin-top: -7px; }
+.chart-track { height: 14px; background: #eef0e7; border-radius: 7px; overflow: hidden; }
+.chart-fill { height: 100%; background: #72926e; border-radius: inherit; }
+.calendar-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+.habit-table { border-collapse: separate; border-spacing: 0; font-size: 13px; width: max-content; min-width: 100%; }
+.habit-table caption { text-align: left; padding: 12px; }
+.habit-table th, .habit-table td { padding: 10px; border-bottom: 1px solid var(--border); text-align: center; min-width: 54px; }
+.habit-table thead th { background: #f2f5ed; font-weight: 500; }
+.habit-table th:first-child { position: sticky; left: 0; z-index: 1; background: #fffefb; width: 140px; min-width: 140px; max-width: 140px; overflow-wrap: anywhere; text-align: left; }
+.habit-table td { font-size: 18px; }
+.habit-table .habit-done { background: #e4eddf; color: #2d5b3c; }
+.habit-table .habit-missed { background: #f5edde; }
+.habit-table .habit-unknown { color: #647166; background: #f4f4ef; }
+.reflection-fields { display: grid; gap: 16px; }
+#reflection-recovery { margin-bottom: 16px; }
 @media (max-width: 540px) {
   .page { width: calc(100% - 28px); margin-top: 28px; }
   .panel { padding: 20px 16px; border-radius: 16px; }
