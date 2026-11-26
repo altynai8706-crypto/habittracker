@@ -24,6 +24,527 @@
   let selectedWeek = weekStart(activeDate);
   const reflectionDrafts = new Map();
   const reflectionFields = ["win", "worked", "improve"];
+  const APPEARANCE_KEY = "my-day.appearance.v2";
+  let appearance = { version: 2, name: "", moods: {}, started: {}, theme: "system", photo: "", categoryStyles: {} };
+  let appearanceFailed = false;
+  let searchQuery = "";
+  let showAllGoals = false;
+  let calendarMonth = activeDate.slice(0, 7) + "-01";
+  const colorNames = ["sage", "olive", "jade", "sand", "rose", "sky", "lavender", "peach", "mint", "teal", "clay", "plum"];
+  const iconNames = ["leaf", "book", "sun", "home", "heart", "drop", "briefcase", "star", "dumbbell", "music", "palette", "apple", "moon", "wallet", "chat", "target"];
+  const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const lastGraphValues = new Map();
+  const graphAnimations = new Set();
+  const backupStore = window.myDayBackup;
+  let pendingImport = null;
+  let importRequest = 0;
+  let moodAnchor = activeDate;
+  let moodPeriod = "week";
+  let draftPhoto = "";
+  let photoRequest = 0;
+  let photoLoading = false;
+  try {
+    const raw = localStorage.getItem(APPEARANCE_KEY);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw);
+      const record = value => value && typeof value === "object" && !Array.isArray(value);
+      if (!record(parsed) || parsed.version !== 2 ||
+        (parsed.name !== undefined && typeof parsed.name !== "string") ||
+        (parsed.categoryStyles !== undefined && !record(parsed.categoryStyles)) ||
+        (parsed.moods !== undefined && (!record(parsed.moods) || !Object.entries(parsed.moods).every(([key, mood]) => validDate(key) && Number.isInteger(mood) && mood >= 0 && mood <= 4))) ||
+        (parsed.started !== undefined && (!record(parsed.started) || !Object.entries(parsed.started).every(([key, ids]) => validDate(key) && Array.isArray(ids) && ids.every(id => typeof id === "string"))))) throw new Error("Invalid appearance data");
+      appearance = { ...appearance, ...parsed };
+      if (!["light", "dark", "system"].includes(appearance.theme)) appearance.theme = "system";
+      if (!validPhoto(appearance.photo)) appearance.photo = "";
+    }
+  } catch {
+    appearanceFailed = true;
+    message("appearance-error", "Не удалось прочитать настройки оформления. Они не будут перезаписаны. Основные записи доступны.");
+  }
+  if (backupStore.recoveryError) {
+    loadFailed = true;
+    appearanceFailed = true;
+    message("storage-error", backupStore.recoveryError);
+    message("appearance-error", backupStore.recoveryError);
+  }
+
+  function graphValue(fill, property, percent, key) {
+    const before = lastGraphValues.get(key);
+    fill.style.setProperty("--value", percent + "%");
+    if (!reducedMotion.matches && before !== undefined && before !== percent && typeof fill.animate === "function") {
+      const animation = fill.animate([{ [property]: before + "%" }, { [property]: percent + "%" }], { duration: 650, easing: "cubic-bezier(.22,.61,.36,1)" });
+      graphAnimations.add(animation);
+      animation.onfinish = animation.oncancel = () => graphAnimations.delete(animation);
+    }
+    lastGraphValues.set(key, percent);
+  }
+
+  function validAppearance(value) {
+    const record = item => item && typeof item === "object" && !Array.isArray(item);
+    return Boolean(record(value) && value.version === 2 &&
+      (value.name === undefined || typeof value.name === "string") &&
+      (value.theme === undefined || ["light", "dark", "system"].includes(value.theme)) &&
+      (value.photo === undefined || validPhoto(value.photo)) &&
+      (value.moods === undefined || (record(value.moods) && Object.entries(value.moods).every(([date, mood]) => validDate(date) && Number.isInteger(mood) && mood >= 0 && mood <= 4))) &&
+      (value.started === undefined || (record(value.started) && Object.entries(value.started).every(([date, ids]) => validDate(date) && Array.isArray(ids) && new Set(ids).size === ids.length && ids.every(id => typeof id === "string" && id)))) &&
+      (value.categoryStyles === undefined || (record(value.categoryStyles) && Object.values(value.categoryStyles).every(style => record(style) && typeof style.color === "string" && typeof style.icon === "string"))));
+  }
+
+  function backupError(text) {
+    $("backup-panel").open = true;
+    message("backup-error", text);
+    message("import-error", text);
+  }
+
+  function prepareBackup() {
+    ensureDay();
+    if (loadFailed || appearanceFailed || backupStore.recoveryError) throw Error("Сначала восстановите доступ к сохранённым данным. Замена и экспорт пока недоступны.");
+    if (!persist(state)) throw Error("Не удалось сохранить текущие изменения. Сохраните или скопируйте заметки и повторите попытку.");
+    return backupStore.snapshot();
+  }
+
+  function stageImport(raw, restore = false) {
+    // Reuse the full validator for both downloaded JSON and the recovery point.
+    window.MyDayBackup.stringify(raw, validState, validAppearance);
+    pendingImport = raw;
+    const main = raw.entries === null ? { entries: [] } : JSON.parse(raw.entries);
+    $("import-title").textContent = restore ? "Восстановить прежние данные?" : "Заменить данные?";
+    $("import-description").textContent = `В копии записей: ${main.entries.length}; дней истории: ${Object.keys(main.days || {}).length}. Будут заменены также настройки, фото и настроение.`;
+    message("import-error");
+    $("import-dialog").showModal();
+  }
+
+  function refreshBackupControls() {
+    $("export-backup").disabled = loadFailed || appearanceFailed;
+    $("import-backup").disabled = loadFailed || appearanceFailed;
+    if (backupStore.recoveryError) { $("restore-backup").disabled = true; backupError(backupStore.recoveryError); return; }
+    try { $("restore-backup").disabled = loadFailed || appearanceFailed || !backupStore.previous(); }
+    catch (error) { $("restore-backup").disabled = true; backupError(error.message); }
+  }
+
+  function installBackupHandlers() {
+    $("export-backup").addEventListener("click", () => {
+      try {
+        const text = window.MyDayBackup.stringify(prepareBackup(), validState, validAppearance);
+        const url = URL.createObjectURL(new Blob([text], { type: "application/json;charset=utf-8" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `my-day-${activeDate}.json`;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        message("backup-error");
+        $("backup-status").textContent = "Файл подготовлен для скачивания. Сохраните его на устройстве.";
+      } catch (error) { backupError(error.message || "Не удалось подготовить резервную копию."); }
+    });
+    $("import-backup").addEventListener("change", async () => {
+      const file = $("import-backup").files[0];
+      if (!file) return;
+      const request = ++importRequest;
+      try {
+        if (!file.size || file.size > 10 * 1024 * 1024) throw Error("Выберите JSON размером до 10 МиБ.");
+        const raw = window.MyDayBackup.parse(await file.text(), validState, validAppearance);
+        if (request !== importRequest) return;
+        if (loadFailed || appearanceFailed) throw Error("Хранилище недоступно. Данные не заменены.");
+        stageImport(raw);
+        message("backup-error");
+      } catch (error) { if (request === importRequest) backupError(error.message || "Не удалось проверить файл."); }
+      finally { if (request === importRequest) $("import-backup").value = ""; }
+    });
+    $("restore-backup").addEventListener("click", () => {
+      importRequest++;
+      try {
+        const previous = backupStore.previous();
+        if (!previous) throw Error("Предыдущая копия ещё не создана.");
+        stageImport(previous, true);
+      } catch (error) { backupError(error.message); }
+    });
+    $("cancel-import").addEventListener("click", () => $("import-dialog").close());
+    $("import-dialog").addEventListener("close", () => { pendingImport = null; importRequest++; });
+    $("confirm-import").addEventListener("click", () => {
+      if (!pendingImport) return;
+      try {
+        prepareBackup();
+        // Revalidate just before mutation; previous snapshot is taken at confirmation.
+        window.MyDayBackup.stringify(pendingImport, validState, validAppearance);
+        const result = backupStore.replace(pendingImport);
+        if (!result.ok) {
+          if (result.recoveryPending) { loadFailed = true; appearanceFailed = true; }
+          throw Error(result.error);
+        }
+        pendingImport = null;
+        $("backup-status").textContent = "Данные заменены. Применяем изменения…";
+        location.reload();
+      } catch (error) {
+        backupError(error.message || "Не удалось заменить данные.");
+        if (backupStore.recoveryError) {
+          message("storage-error", backupStore.recoveryError);
+          message("appearance-error", backupStore.recoveryError);
+          renderToday();
+          applyTheme();
+        }
+        refreshBackupControls();
+      }
+    });
+    refreshBackupControls();
+  }
+
+  function applyTheme() {
+    const dark = appearance.theme === "dark" || (appearance.theme === "system" && systemTheme.matches);
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    $("theme-select").value = appearance.theme;
+    $("theme-select").disabled = appearanceFailed;
+  }
+
+  function validPhoto(value) {
+    return value === "" || (typeof value === "string" && value.length <= 200 * 1024 && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value));
+  }
+
+  function photoFileError(file) {
+    if (!file || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) return "Выберите JPEG, PNG или WebP.";
+    if (!file.size || file.size > 5 * 1024 * 1024) return "Размер фотографии должен быть от 1 байта до 5 МиБ.";
+    return "";
+  }
+
+  async function normalizePhoto(file) {
+    const error = photoFileError(file);
+    if (error) throw Error(error);
+    const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+    const jpeg = header[0] === 255 && header[1] === 216 && header[2] === 255;
+    const png = [137,80,78,71,13,10,26,10].every((byte, index) => header[index] === byte);
+    const webp = String.fromCharCode(...header.slice(0,4)) === "RIFF" && String.fromCharCode(...header.slice(8,12)) === "WEBP";
+    if (!({ "image/jpeg": jpeg, "image/png": png, "image/webp": webp }[file.type])) throw Error("Файл не соответствует формату изображения.");
+    const data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(Error("Не удалось прочитать фотографию."));
+      reader.readAsDataURL(file);
+    });
+    const image = await new Promise((resolve, reject) => {
+      const photo = new Image();
+      photo.onload = () => resolve(photo);
+      photo.onerror = () => reject(Error("Не удалось открыть изображение. Выберите другой файл."));
+      photo.src = data;
+    });
+    if (!image.naturalWidth || !image.naturalHeight) throw Error("В изображении нет доступных пикселей.");
+    const size = Math.min(image.naturalWidth, image.naturalHeight);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 256;
+    const context = canvas.getContext("2d");
+    if (!context) throw Error("Обработка фотографии недоступна в этом браузере.");
+    context.fillStyle = "#f4f3ea";
+    context.fillRect(0, 0, 256, 256);
+    context.drawImage(image, (image.naturalWidth - size) / 2, (image.naturalHeight - size) / 2, size, size, 0, 0, 256, 256);
+    const result = canvas.toDataURL("image/jpeg", .85);
+    if (!validPhoto(result)) throw Error("Не удалось уменьшить фотографию. Выберите другой файл.");
+    return result;
+  }
+
+  function previewPhoto() {
+    $("photo-preview").hidden = !draftPhoto;
+    $("photo-preview").src = draftPhoto;
+    $("remove-photo").disabled = !draftPhoto && !photoLoading;
+    $("save-profile").disabled = photoLoading || appearanceFailed;
+    $("photo-status").textContent = photoLoading ? "Подготавливаем фотографию…" : "";
+  }
+
+  function categoryStyle(label) {
+    const fallbackIcon = ["Обучение", "Саморазвитие"].includes(label) ? "book" : label === "Работа и бизнес" ? "briefcase" : "leaf";
+    const saved = Object.hasOwn(appearance.categoryStyles, label) ? appearance.categoryStyles[label] : null;
+    return { color: colorNames.includes(saved?.color) ? saved.color : "sage", icon: iconNames.includes(saved?.icon) ? saved.icon : fallbackIcon };
+  }
+
+  function previewCategoryStyle() {
+    const preview = $("category-preview");
+    preview.replaceChildren();
+    const badge = element("span", "category-icon");
+    badge.dataset.color = $("category-color").value;
+    badge.append(svgIcon($("category-icon").value));
+    preview.append(badge, element("span", "", category.value || "Категория"));
+  }
+
+  function resetCategoryStyle() {
+    const style = categoryStyle(category.value);
+    $("category-color").value = style.color;
+    $("category-icon").value = style.icon;
+    $("category-color").disabled = appearanceFailed;
+    $("category-icon").disabled = appearanceFailed;
+    $("apply-category-style").disabled = appearanceFailed;
+    message("category-style-error");
+    previewCategoryStyle();
+  }
+
+  function saveAppearance(next) {
+    if (appearanceFailed) return false;
+    try {
+      localStorage.setItem(APPEARANCE_KEY, JSON.stringify(next));
+      appearance = next;
+      message("appearance-error");
+      message("profile-error");
+      return true;
+    } catch {
+      message("appearance-error", "Не удалось сохранить настройку. Проверьте доступ к хранилищу и попробуйте снова.");
+      message("profile-error", "Не удалось сохранить настройки. Прежние значения сохранены, попробуйте снова.");
+      return false;
+    }
+  }
+
+  function matchesSearch(entry) {
+    return !searchQuery || [entry.name, entry.description, entry.category].some(text => text.toLocaleLowerCase("ru").includes(searchQuery));
+  }
+
+  function svgIcon(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "icon");
+    svg.setAttribute("aria-hidden", "true");
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    use.setAttribute("href", "#i-" + name);
+    svg.append(use);
+    return svg;
+  }
+
+  function categoryIcon(entry) {
+    const icon = element("span", "category-icon");
+    const style = categoryStyle(entry.category);
+    icon.dataset.color = style.color;
+    icon.append(svgIcon(style.icon));
+    return icon;
+  }
+
+  function renderDashboard() {
+    const habits = scheduledEntries(state.entries, activeDate).filter(entry => entry.type === "habit");
+    const completed = dayState().completed;
+    const done = habits.filter(entry => completed.includes(entry.id)).length;
+    const started = habits.filter(entry => !completed.includes(entry.id) && (appearance.started[activeDate] || []).includes(entry.id)).length;
+    $("metric-done").textContent = done;
+    $("metric-started").textContent = started;
+    $("metric-waiting").textContent = habits.length - done - started;
+    const today = progressFor(activeDate);
+    $("ring-percent").textContent = today.percent + "%";
+    $("mobile-percent").textContent = today.percent + "%";
+    $("mobile-progress-detail").textContent = `Выполнено ${today.done} из ${today.total}`;
+    $("ring-fill").style.strokeDashoffset = 100 - today.percent;
+    $("day-progress-text").textContent = today.total ? `Выполнено ${today.done} из ${today.total}` : "На сегодня ничего не запланировано";
+    const groups = new Map();
+    habits.forEach(entry => {
+      const group = groups.get(entry.category) || { total: 0, done: 0, entry };
+      group.total++;
+      if (completed.includes(entry.id)) group.done++;
+      groups.set(entry.category, group);
+    });
+    $("goal-list").replaceChildren();
+    [...groups].slice(0, showAllGoals ? groups.size : 3).forEach(([category, group]) => {
+      const row = element("div", "goal-row");
+      const content = element("div");
+      const track = element("div", "goal-track");
+      const fill = element("span");
+      const percent = Math.round(group.done / group.total * 100);
+      graphValue(fill, "width", percent, `goal:${activeDate}:${category}`);
+      track.setAttribute("aria-hidden", "true");
+      track.append(fill);
+      content.append(element("p", "goal-label", category), track, element("div", "goal-detail", `${group.done} из ${group.total} · ${percent}%`));
+      row.append(categoryIcon(group.entry), content);
+      $("goal-list").append(row);
+    });
+    if (!groups.size) $("goal-list").append(element("p", "empty", "Добавьте привычку — здесь появятся ваши цели и маленькие победы."));
+    $("all-goals").hidden = groups.size <= 3;
+    $("all-goals").textContent = showAllGoals ? "Свернуть" : "Все цели";
+    const ratio = habits.length ? done / habits.length : 0;
+    const plant = $("progress-plant");
+    $("plant-art").style.setProperty("--growth", .42 + ratio * .58);
+    $("plant-art").style.setProperty("--leaf-saturation", .18 + ratio * .82);
+    plant.querySelectorAll(".plant-leaf").forEach((leaf, index) => {
+      leaf.style.setProperty("--leaf-scale", Math.max(.08, Math.min(1, (ratio - index * .09) / (1 - index * .09))));
+      leaf.style.setProperty("--leaf-opacity", .3 + ratio * .7);
+    });
+    plant.classList.toggle("is-grown", habits.length > 0 && done === habits.length);
+    plant.querySelector(".plant-halo").style.opacity = habits.length > 0 && done === habits.length ? "1" : "0";
+    $("plant-caption").textContent = `Привычки: ${done} из ${habits.length} · ${Math.round(ratio * 100)}%`;
+    $("plant-fill").style.width = ratio * 100 + "%";
+    $("plant-message").textContent = !habits.length ? "Добавьте привычку — начнём расти" : ratio === 1 ? "Сегодня всё расцвело. Спасибо за заботу!" : "Каждый шаг даёт рост";
+    $("dialog-plant-caption").textContent = $("plant-caption").textContent;
+    $("dialog-plant-message").textContent = $("plant-message").textContent;
+    $("open-plant").setAttribute("aria-label", `Общий план ${today.percent}%. Растение: ${done} из ${habits.length} привычек. Открыть растение`);
+    plant.setAttribute("aria-label", $("plant-caption").textContent);
+    renderProfile();
+    renderMonth();
+  }
+
+  function renderProfile() {
+    const hour = new Date().getHours();
+    const greeting = hour >= 5 && hour < 12 ? "Доброе утро" : hour >= 12 && hour < 18 ? "Добрый день" : hour >= 18 && hour < 23 ? "Добрый вечер" : "Доброй ночи";
+    $("greeting").textContent = greeting + (appearance.name ? ", " + appearance.name : "") + "!";
+    $("profile-name").textContent = appearance.name || "Ваш день";
+    $("profile-photo").hidden = !appearance.photo;
+    $("profile-photo").src = appearance.photo;
+    $("profile-avatar").classList.toggle("has-photo", Boolean(appearance.photo));
+    $("edit-profile").textContent = appearance.name ? "Изменить имя" : "Как к вам обращаться?";
+    $("edit-profile").disabled = appearanceFailed;
+    const mood = appearance.moods[activeDate];
+    const labels = ["Тяжело", "Грустно", "Спокойно", "Хорошо", "Отлично"];
+    $("mood-label").textContent = mood === undefined ? "Прислушайтесь к себе" : labels[mood];
+    document.querySelectorAll("[data-mood]").forEach(button => {
+      button.setAttribute("aria-pressed", String(Number(button.dataset.mood) === mood));
+      button.disabled = appearanceFailed;
+    });
+    $("clear-mood").hidden = mood === undefined;
+    $("clear-mood").disabled = appearanceFailed;
+    const quotes = ["Каждый шаг имеет значение.", "Можно продолжить в своём ритме.", "Небольшие действия помогают двигаться вперёд.", "Найдите немного времени для того, что важно вам.", "Сегодня можно начать с малого.", "Забота о себе складывается из простых действий.", "Дайте себе время вырасти.", "Пусть в сегодняшнем дне будет место для отдыха.", "Выберите один посильный шаг.", "Ваш собственный ритм имеет значение.", "Тёплое отношение к себе помогает продолжать.", "Новый день — возможность попробовать снова.", "Даже тихий прогресс остаётся прогрессом.", "Заметьте то, что уже получилось."];
+    // UTC is used only to number an already determined local calendar date.
+    const dayNumber = Math.floor(Date.UTC(...activeDate.split("-").map((n, i) => Number(n) - (i === 1 ? 1 : 0))) / 86400000);
+    $("daily-quote").textContent = quotes[dayNumber % quotes.length];
+    let key = activeDate;
+    const todaysHabits = scheduledEntries(state.entries, key).filter(entry => entry.type === "habit");
+    if (!todaysHabits.length || !todaysHabits.every(entry => dayState().completed.includes(entry.id))) key = shiftDate(key, -1);
+    let streak = 0, unknown = false;
+    while (validDate(key)) {
+      const day = state.days?.[key];
+      if (!day) { unknown = true; break; }
+      const habits = (key === activeDate ? scheduledEntries(state.entries, key) : scheduledEntries(day.entries, key)).filter(entry => entry.type === "habit");
+      if (habits.length && !habits.every(entry => day.completed.includes(entry.id))) break;
+      if (habits.length) streak++;
+      if (key === "0001-01-01") break;
+      key = shiftDate(key, -1);
+    }
+    const suffix = streak % 10 === 1 && streak % 100 !== 11 ? "день" : streak % 10 >= 2 && streak % 10 <= 4 && (streak % 100 < 12 || streak % 100 > 14) ? "дня" : "дней";
+    $("streak-count").textContent = streak + " " + suffix;
+    $("streak-note").textContent = unknown ? "По сохранённым дням" : "В вашем собственном ритме";
+    renderMoodHistory();
+  }
+
+  function moodDates(period = moodPeriod, anchor = moodAnchor) {
+    const first = period === "week" ? weekStart(anchor) : anchor.slice(0, 8) + "01";
+    const next = dateObject(first);
+    if (period === "week") next.setDate(next.getDate() + 7);
+    else next.setMonth(next.getMonth() + 1);
+    const dates = [];
+    for (let key = first; key < localDate(next); key = shiftDate(key, 1)) dates.push(key);
+    return dates;
+  }
+
+  function renderMoodHistory() {
+    const dates = moodDates();
+    const current = moodDates(moodPeriod, activeDate)[0];
+    $("mood-range").textContent = `${formatDate(dates[0])} — ${formatDate(dates[dates.length - 1])}`;
+    $("mood-next").disabled = dates[0] >= current;
+    $("mood-current").disabled = dates[0] === current;
+    $("mood-previous").disabled = dates[0] <= "0001-01-08";
+    const grid = $("mood-history-grid");
+    grid.replaceChildren();
+    grid.dataset.period = moodPeriod;
+    const labels = ["Тяжело", "Грустно", "Спокойно", "Хорошо", "Отлично"];
+    for (let blank = 0; moodPeriod === "month" && blank < (dateObject(dates[0]).getDay() + 6) % 7; blank++) {
+      const cell = element("li", "mood-spacer");
+      cell.setAttribute("aria-hidden", "true");
+      grid.append(cell);
+    }
+    dates.forEach(date => {
+      const mood = date > activeDate ? undefined : appearance.moods[date];
+      const status = date > activeDate ? "Ещё впереди" : mood === undefined ? "Нет записи" : labels[mood];
+      const cell = element("li", mood === undefined ? "mood-day is-empty" : "mood-day");
+      cell.append(element("span", "mood-date", date.slice(8)));
+      if (mood === undefined) cell.append(element("span", "mood-missing", date > activeDate ? "·" : "—"));
+      else { const icon = svgIcon("mood-" + mood); icon.classList.add("mood-history-face"); cell.append(icon); }
+      cell.setAttribute("aria-label", formatDate(date) + ": " + status);
+      cell.title = formatDate(date) + ": " + status;
+      cell.dataset.date = date;
+      grid.append(cell);
+    });
+  }
+
+  function renderMonth() {
+    const first = dateObject(calendarMonth);
+    $("month-title").textContent = first.toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
+    const next = dateObject(calendarMonth);
+    next.setMonth(next.getMonth() + 1);
+    next.setDate(0);
+    const grid = $("month-grid");
+    grid.replaceChildren();
+    ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].forEach(text => grid.append(element("span", "month-weekday", text)));
+    for (let blank = 0; blank < (first.getDay() + 6) % 7; blank++) grid.append(element("span"));
+    for (let day = 1; day <= next.getDate(); day++) {
+      const key = calendarMonth.slice(0, 8) + String(day).padStart(2, "0");
+      const cell = element("span", key === activeDate ? "month-today" : key > activeDate ? "month-future" : state.days?.[key] ? "month-known" : "", String(day));
+      cell.dataset.date = key;
+      const progress = progressFor(key);
+      if (key <= activeDate && progress.status === "planned") {
+        cell.dataset.productivity = progress.done === progress.total ? "full" : progress.percent === 0 ? "zero" : progress.percent < 50 ? "low" : "medium";
+      } else cell.dataset.productivity = progress.status;
+      const detail = { unknown: "Нет данных", future: "Ещё впереди", empty: "Нет плана", planned: `${progress.percent}% · выполнено ${progress.done} из ${progress.total}` }[progress.status];
+      cell.title = formatDate(key) + ": " + detail;
+      cell.setAttribute("aria-label", cell.title);
+      grid.append(cell);
+    }
+    $("month-previous").disabled = calendarMonth <= "0001-01-01";
+    $("month-next").disabled = calendarMonth >= "9999-12-01";
+  }
+
+  function openEntry(task = false) {
+    resetForm();
+    if (task) { type.value = "task"; updateSchedule(); }
+    $("entry-dialog").showModal();
+    name.focus();
+  }
+
+  function renderTodayEntry(entry, day) {
+    const completed = day.completed.includes(entry.id);
+    const priority = day.priorities.includes(entry.id);
+    const item = element("li", `entry${completed ? " is-complete" : ""}${priority ? " is-priority" : ""}`);
+    const content = element("div", "today-content");
+    const actions = element("div", "today-controls");
+    content.append(element("h3", "", entry.name), element("p", "hint", entry.category + (priority ? " · Приоритет дня" : "")));
+    if (entry.description) {
+      const details = element("details");
+      details.append(element("summary", "", "Подробнее"), element("p", "", entry.description));
+      content.append(details);
+    }
+    if (entry.type === "habit" && !completed) {
+      const started = (appearance.started[activeDate] || []).includes(entry.id);
+      const start = element("button", `start-button${started ? " is-started" : ""}`);
+      start.append(svgIcon("clock"));
+      start.title = started ? "В процессе · Отложить" : "Начать";
+      start.type = "button";
+      start.disabled = appearanceFailed || loadFailed;
+      start.dataset.dayAction = "started";
+      start.dataset.entryId = entry.id;
+      start.setAttribute("aria-label", `${started ? "Отложить" : "Начать"}: ${entry.name}`);
+      start.addEventListener("click", () => {
+        if (ensureDay()) return;
+        const ids = appearance.started[activeDate] || [];
+        const next = ids.includes(entry.id) ? ids.filter(id => id !== entry.id) : [...ids, entry.id];
+        if (saveAppearance({ ...appearance, started: { ...appearance.started, [activeDate]: next } })) renderToday();
+        const focus = [...$("today-list").querySelectorAll('[data-day-action="started"]')].find(button => button.dataset.entryId === entry.id);
+        focus?.focus();
+      });
+      actions.append(start);
+    }
+    const label = element("label", "completion");
+    const checkbox = element("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = completed;
+    checkbox.disabled = loadFailed;
+    checkbox.dataset.entryId = entry.id;
+    checkbox.dataset.dayAction = "completed";
+    checkbox.setAttribute("aria-label", `Выполнено: ${entry.name}`);
+    checkbox.addEventListener("change", () => changeDayEntry(entry.id, "completed"));
+    label.append(checkbox);
+    actions.append(label);
+    if (entry.type === "task") {
+      const button = element("button", "secondary priority-button", priority ? "Снять приоритет" : "В приоритет");
+      button.type = "button";
+      button.disabled = loadFailed;
+      button.dataset.entryId = entry.id;
+      button.dataset.dayAction = "priorities";
+      button.setAttribute("aria-pressed", String(priority));
+      button.setAttribute("aria-label", `${priority ? "Снять приоритет" : "В приоритет"}: ${entry.name}`);
+      button.addEventListener("click", () => changeDayEntry(entry.id, "priorities"));
+      actions.append(button);
+    }
+    item.append(categoryIcon(entry), content, actions);
+    return item;
+  }
 
   function message(id, text = "") {
     $(id).textContent = text;
@@ -130,13 +651,16 @@
       const track = element("div", "chart-track");
       track.setAttribute("aria-hidden", "true");
       const fill = element("div", "chart-fill");
-      fill.style.width = `${progress.percent}%`;
+      graphValue(fill, "height", progress.percent, `day:${key}`);
+      track.dataset.status = progress.status;
+      if (key === activeDate) row.classList.add("is-today");
       track.append(fill);
       const detail = { future: "Ещё впереди", unknown: "Нет данных", empty: "Нет плана",
         planned: `Выполнено ${progress.done} из ${progress.total}` }[progress.status];
-      row.append(element("span", "", label), track,
-        element("span", "", progress.status === "planned" ? `${progress.percent}%` : "—"),
-        element("span", "chart-detail", detail));
+      if (progress.status !== "planned") track.append(element("span", "chart-unknown", progress.status === "unknown" ? "?" : "—"));
+      row.tabIndex = 0;
+      row.setAttribute("aria-label", label + ": " + detail + (progress.status === "planned" ? " · " + progress.percent + "%" : ""));
+      row.append(track, element("span", "chart-day", dayNames[dateObject(key).getDay()]), element("span", "chart-date", key.slice(8) + "." + key.slice(5, 7)), element("span", "chart-detail", detail));
       chart.append(row);
     }
     $("week-summary").textContent = `Итог недели · ${total ? Math.round(done / total * 100) : 0}% · Выполнено ${done} из ${total}` +
@@ -211,6 +735,7 @@
   }
 
   function renderReflectionStatus() {
+    if (reflectionDrafts.size || loadFailed) $("history").open = true;
     $("reflection-status").textContent = loadFailed ? "Сохранение недоступно." : reflectionDrafts.size ?
       "Есть несохранённый текст. Скопируйте его или повторите сохранение. До сохранения не закрывайте страницу." :
       "Рефлексия сохраняется автоматически.";
@@ -302,11 +827,13 @@
       noteDrafts.clear();
       reflectionDrafts.clear();
       message("storage-error");
+      message("form-storage-error");
       renderNoteStatus();
       renderReflectionStatus();
       return true;
     } catch {
       message("storage-error", "Не удалось сохранить изменения. Введённый текст оставлен на странице. Проверьте свободное место и доступ к хранилищу браузера и попробуйте снова.");
+      message("form-storage-error", "Не удалось сохранить запись. Введённые значения оставлены в форме. Попробуйте снова.");
       renderNoteStatus();
       renderReflectionStatus();
       return false;
@@ -314,6 +841,7 @@
   }
 
   function renderNoteStatus() {
+    if (noteDrafts.size || loadFailed) $("notes").open = true;
     $("retry-notes").hidden = noteDrafts.size === 0 || loadFailed;
     $("notes-status").textContent = loadFailed ? "Сохранение недоступно." :
       noteDrafts.size ? "Есть несохранённые заметки. Скопируйте текст или повторите сохранение." : "Все изменения заметок сохранены.";
@@ -330,48 +858,22 @@
     $("today-date").textContent = new Date(`${activeDate}T12:00:00`).toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
     $("day-progress-text").textContent = `Выполнено ${done} из ${entries.length} · ${percent}%`;
     $("day-progress").value = percent;
-    $("empty-day").hidden = entries.length > 0;
     $("today-list").replaceChildren();
+    $("task-list").replaceChildren();
     const ordered = [...entries.filter(entry => day.priorities.includes(entry.id)), ...entries.filter(entry => !day.priorities.includes(entry.id))];
-    ordered.forEach(entry => {
-      const completed = day.completed.includes(entry.id);
-      const priority = day.priorities.includes(entry.id);
-      const item = element("li", `entry${completed ? " is-complete" : ""}${priority ? " is-priority" : ""}`);
-      const meta = element("div", "entry-meta");
-      meta.append(element("span", "", entry.type === "habit" ? "Привычка" : "Задача"), element("span", "", entry.category));
-      if (priority) meta.append(element("span", "", "Приоритет дня"));
-      item.append(meta, element("h3", "", entry.name));
-      if (entry.description) item.append(element("p", "entry-description", entry.description));
-      const actions = element("div", "actions");
-      const label = element("label", "completion");
-      const checkbox = element("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = completed;
-      checkbox.disabled = loadFailed;
-      checkbox.dataset.entryId = entry.id;
-      checkbox.dataset.dayAction = "completed";
-      checkbox.setAttribute("aria-label", `Выполнено: ${entry.name}`);
-      checkbox.addEventListener("change", () => changeDayEntry(entry.id, "completed"));
-      label.append(checkbox, element("span", "", completed ? "Выполнено" : "Отметить"));
-      actions.append(label);
-      if (entry.type === "task") {
-        const button = element("button", "secondary priority-button", priority ? "Снять приоритет" : "В приоритет");
-        button.type = "button";
-        button.disabled = loadFailed;
-        button.dataset.entryId = entry.id;
-        button.dataset.dayAction = "priorities";
-        button.setAttribute("aria-pressed", String(priority));
-        button.setAttribute("aria-label", `${priority ? "Снять приоритет" : "В приоритет"}: ${entry.name}`);
-        button.addEventListener("click", () => changeDayEntry(entry.id, "priorities"));
-        actions.append(button);
-      }
-      item.append(actions);
-      $("today-list").append(item);
+    const habits = entries.filter(entry => entry.type === "habit");
+    $("empty-day").hidden = habits.length > 0;
+    $("empty-tasks").hidden = entries.some(entry => entry.type === "task" && matchesSearch(entry));
+    $("empty-tasks").textContent = searchQuery ? "Нет подходящих задач" : "На сегодня задач нет.";
+    $("no-today-results").hidden = !habits.length || habits.some(matchesSearch);
+    ordered.filter(matchesSearch).forEach(entry => {
+      $(entry.type === "habit" ? "today-list" : "task-list").append(renderTodayEntry(entry, day));
     });
     if (loadNotes) notes.value = noteDrafts.has(activeDate) ? noteDrafts.get(activeDate) : day.notes;
     notes.readOnly = loadFailed;
     renderNoteStatus();
     renderStatistics();
+    renderDashboard();
   }
 
   function changeDayEntry(id, field) {
@@ -387,9 +889,14 @@
     }
     const updated = { ...day, [field]: selected ? day[field].filter(value => value !== id) : [...day[field], id] };
     const saved = persist({ ...state, days: { ...state.days, [activeDate]: updated } });
-    if (saved) message("day-message");
+    if (saved) {
+      message("day-message");
+      if (field === "completed" && !selected && (appearance.started[activeDate] || []).includes(id)) {
+        saveAppearance({ ...appearance, started: { ...appearance.started, [activeDate]: appearance.started[activeDate].filter(value => value !== id) } });
+      }
+    }
     renderToday();
-    const control = [...$("today-list").querySelectorAll("[data-day-action]")].find(node => node.dataset.entryId === id && node.dataset.dayAction === field);
+    const control = [...document.querySelectorAll("#today-list [data-day-action], #task-list [data-day-action]")].find(node => node.dataset.entryId === id && node.dataset.dayAction === field);
     if (control) control.focus();
   }
 
@@ -404,6 +911,9 @@
     const key = localDate();
     if (key === activeDate) return false;
     const previousWeek = weekStart(activeDate);
+    if (moodAnchor.slice(0, 7) === activeDate.slice(0, 7) && moodPeriod === "month") moodAnchor = key;
+    else if (moodPeriod === "week" && weekStart(moodAnchor) === previousWeek) moodAnchor = key;
+    if (calendarMonth.slice(0, 7) === activeDate.slice(0, 7)) calendarMonth = key.slice(0, 8) + "01";
     activeDate = key;
     if (weekStart(key) !== previousWeek || selectedWeek > weekStart(key)) selectedWeek = weekStart(key);
     if (!loadFailed) persist(state);
@@ -436,6 +946,7 @@
     category.replaceChildren();
     [...builtInCategories, ...state.categories].forEach(label => category.add(new Option(label, label)));
     category.value = selected;
+    resetCategoryStyle();
   }
 
   function updateSchedule() {
@@ -458,6 +969,9 @@
     $("category-toggle").setAttribute("aria-expanded", "false");
     message("category-error");
     message("form-error");
+    message("form-storage-error");
+    $("category-appearance").open = false;
+    resetCategoryStyle();
     updateSchedule();
   }
 
@@ -479,12 +993,13 @@
     ensureDay();
     renderToday();
     $("entry-list").replaceChildren();
-    $("empty-list").hidden = state.entries.length > 0;
+    $("empty-list").hidden = state.entries.some(matchesSearch);
+    $("empty-list").textContent = searchQuery ? "Ничего не найдено" : "Пока здесь чистый лист. Добавьте первую привычку или задачу.";
     $("entry-count").textContent = String(state.entries.length);
-    state.entries.forEach(entry => {
+    state.entries.filter(matchesSearch).forEach(entry => {
       const item = element("li", "entry");
       const meta = element("div", "entry-meta");
-      meta.append(element("span", "", entry.type === "habit" ? "Привычка" : "Задача"), element("span", "", entry.category));
+      meta.append(categoryIcon(entry), element("span", "", entry.type === "habit" ? "Привычка" : "Задача"), element("span", "", entry.category));
       item.append(meta, element("h3", "", entry.name));
       if (entry.description) item.append(element("p", "entry-description", entry.description));
       item.append(element("p", "entry-schedule", scheduleText(entry)));
@@ -517,8 +1032,9 @@
     $("cancel-edit").hidden = false;
     message("status");
     updateSchedule();
+    resetCategoryStyle();
+    $("entry-dialog").showModal();
     name.focus();
-    form.scrollIntoView({ block: "start", behavior: "smooth" });
   }
 
   function requestDelete(id) {
@@ -561,6 +1077,7 @@
     const wasEditing = Boolean(editingId);
     renderEntries();
     resetForm();
+    $("entry-dialog").close();
     message("status", wasEditing ? "Изменения сохранены." : "Запись добавлена.");
   });
 
@@ -598,7 +1115,7 @@
   $("category-name").addEventListener("keydown", event => {
     if (event.key === "Enter") { event.preventDefault(); addCategory(); }
   });
-  $("cancel-edit").addEventListener("click", () => { resetForm(); name.focus(); });
+  $("cancel-edit").addEventListener("click", () => { $("entry-dialog").close(); resetForm(); });
   type.addEventListener("change", updateSchedule);
   frequency.addEventListener("change", updateSchedule);
   $("cancel-delete").addEventListener("click", () => $("delete-dialog").close());
@@ -617,6 +1134,145 @@
     $("list-title").focus();
   });
 
+  document.querySelectorAll("[data-add]").forEach(button => button.addEventListener("click", () => openEntry()));
+  document.querySelectorAll("[data-add-task]").forEach(button => button.addEventListener("click", () => openEntry(true)));
+  $("close-entry").addEventListener("click", () => $("entry-dialog").close());
+  $("entry-dialog").addEventListener("close", resetForm);
+  $("search").addEventListener("input", () => {
+    ensureDay();
+    searchQuery = $("search").value.trim().toLocaleLowerCase("ru");
+    if (searchQuery) $("records").open = true;
+    renderEntries();
+  });
+  $("all-goals").addEventListener("click", () => { showAllGoals = !showAllGoals; renderDashboard(); });
+  $("month-previous").addEventListener("click", () => {
+    calendarMonth = shiftDate(calendarMonth, -1).slice(0, 8) + "01";
+    renderMonth();
+  });
+  $("month-next").addEventListener("click", () => {
+    const next = dateObject(calendarMonth);
+    next.setMonth(next.getMonth() + 1);
+    calendarMonth = localDate(next);
+    renderMonth();
+  });
+  $("compact-calendar").addEventListener("toggle", () => { if ($("compact-calendar").open) { ensureDay(); renderMonth(); } });
+  $("edit-profile").addEventListener("click", () => {
+    photoRequest++;
+    photoLoading = false;
+    draftPhoto = appearance.photo;
+    $("photo-file").value = "";
+    message("profile-error");
+    previewPhoto();
+    $("profile-input").value = appearance.name;
+    $("profile-dialog").showModal();
+    $("profile-input").focus();
+  });
+  $("close-profile").addEventListener("click", () => $("profile-dialog").close());
+  $("profile-form").addEventListener("submit", event => {
+    event.preventDefault();
+    if (photoLoading) return;
+    if (saveAppearance({ ...appearance, name: $("profile-input").value.trim(), photo: draftPhoto })) {
+      $("profile-dialog").close();
+      renderProfile();
+    }
+  });
+  $("profile-dialog").addEventListener("close", () => {
+    photoRequest++;
+    photoLoading = false;
+    draftPhoto = appearance.photo;
+    $("photo-file").value = "";
+  });
+  $("photo-file").addEventListener("change", async () => {
+    const file = $("photo-file").files[0];
+    if (!file) return;
+    const request = ++photoRequest;
+    photoLoading = true;
+    message("profile-error");
+    previewPhoto();
+    try {
+      const photo = await normalizePhoto(file);
+      if (request === photoRequest) draftPhoto = photo;
+    } catch (error) {
+      if (request === photoRequest) message("profile-error", error.message || "Не удалось подготовить фотографию.");
+    } finally {
+      if (request === photoRequest) {
+        photoLoading = false;
+        $("photo-file").value = "";
+        previewPhoto();
+      }
+    }
+  });
+  $("remove-photo").addEventListener("click", () => {
+    photoRequest++;
+    photoLoading = false;
+    draftPhoto = "";
+    $("photo-file").value = "";
+    message("profile-error");
+    previewPhoto();
+  });
+  $("theme-select").addEventListener("change", () => {
+    const theme = $("theme-select").value;
+    if (["light", "dark", "system"].includes(theme)) saveAppearance({ ...appearance, theme });
+    applyTheme();
+  });
+  systemTheme.addEventListener("change", applyTheme);
+  reducedMotion.addEventListener("change", () => {
+    if (reducedMotion.matches) {
+      for (const animation of graphAnimations) animation.cancel();
+      graphAnimations.clear();
+    }
+  });
+  category.addEventListener("change", resetCategoryStyle);
+  $("category-appearance").addEventListener("toggle", () => { if ($("category-appearance").open) resetCategoryStyle(); });
+  $("category-color").addEventListener("change", previewCategoryStyle);
+  $("category-icon").addEventListener("change", previewCategoryStyle);
+  $("cancel-category-style").addEventListener("click", () => { resetCategoryStyle(); $("category-appearance").open = false; });
+  $("apply-category-style").addEventListener("click", () => {
+    const color = $("category-color").value;
+    const icon = $("category-icon").value;
+    if (!colorNames.includes(color) || !iconNames.includes(icon)) return;
+    if (saveAppearance({ ...appearance, categoryStyles: { ...appearance.categoryStyles, [category.value]: { color, icon } } })) {
+      renderEntries();
+      resetCategoryStyle();
+      $("category-appearance").open = false;
+    } else message("category-style-error", "Оформление не сохранено. Прежние цвет и иконка остаются на месте.");
+  });
+  $("open-plant").addEventListener("click", () => $("plant-dialog").showModal());
+  $("close-plant").addEventListener("click", () => $("plant-dialog").close());
+  $("mood-period").addEventListener("change", () => { moodPeriod = $("mood-period").value === "month" ? "month" : "week"; moodAnchor = activeDate; renderMoodHistory(); });
+  $("mood-previous").addEventListener("click", () => { moodAnchor = shiftDate(moodDates()[0], -1); renderMoodHistory(); });
+  $("mood-next").addEventListener("click", () => {
+    const dates = moodDates();
+    const next = shiftDate(dates[dates.length - 1], 1);
+    if (next <= activeDate) { moodAnchor = next; renderMoodHistory(); }
+  });
+  $("mood-current").addEventListener("click", () => { ensureDay(); moodAnchor = activeDate; renderMoodHistory(); });
+  document.querySelectorAll("[data-mood]").forEach(button => button.addEventListener("click", () => {
+    if (ensureDay()) return;
+    if (saveAppearance({ ...appearance, moods: { ...appearance.moods, [activeDate]: Number(button.dataset.mood) } })) renderProfile();
+  }));
+  $("clear-mood").addEventListener("click", () => {
+    if (ensureDay()) return;
+    const moods = { ...appearance.moods };
+    delete moods[activeDate];
+    if (saveAppearance({ ...appearance, moods })) renderProfile();
+  });
+  document.querySelectorAll('a[href="#history"]').forEach(link => link.addEventListener("click", () => { $("history").open = true; }));
+  document.querySelectorAll('a[href="#records"]').forEach(link => link.addEventListener("click", () => { $("records").open = true; }));
+  document.querySelectorAll('a[href="#notes"]').forEach(link => link.addEventListener("click", () => { $("notes").open = true; }));
+  function updateNavigation() {
+    const current = location.hash || "#today";
+    document.querySelectorAll(".mobile-nav a").forEach(link => {
+      if (link.getAttribute("href") === current) link.setAttribute("aria-current", "location");
+      else link.removeAttribute("aria-current");
+    });
+    const disclosures = { "#history": "history", "#records": "records", "#notes": "notes" };
+    if (Object.hasOwn(disclosures, current)) $(disclosures[current]).open = true;
+  }
+  window.addEventListener("hashchange", updateNavigation);
+  updateNavigation();
+  setInterval(renderProfile, 60000);
+  applyTheme();
   if (!loadFailed) persist(state);
   renderToday(true);
   renderReflection();
@@ -628,4 +1284,5 @@
     $("save-entry").disabled = true;
     $("category-add").disabled = true;
   }
+  installBackupHandlers();
 })();
