@@ -1,0 +1,627 @@
+﻿"use strict";
+
+// Logic and storage checks with a minimal DOM substitute; not a browser/layout test.
+// Run: node checks/redesign.cjs. No dependencies or access to browser user data.
+const fs = require("node:fs");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const root = path.join(__dirname, "..");
+const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
+const source = fs.readFileSync(path.join(root, "script.js"), "utf8");
+const css = fs.readFileSync(path.join(root, "styles.css"), "utf8");
+
+class Element {
+  constructor(tag = "div", attrs = {}) {
+    this.tagName = tag;
+    this.attrs = { ...attrs };
+    this.children = [];
+    this.dataset = {};
+    this.events = {};
+    this.animations = [];
+    this.value = attrs.value || "";
+    this.defaultValue = this.value;
+    this.checked = false;
+    this.hidden = "hidden" in attrs;
+    this.className = attrs.class || "";
+    this.style = { setProperty(key, value) { this[key] = value; } };
+    for (const [key, value] of Object.entries(attrs)) if (key.startsWith("data-")) this.dataset[key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = value;
+    this.classList = {
+      add: name => { if (!this.className.split(" ").includes(name)) this.className += " " + name; },
+      toggle: (name, enabled) => { this.className = this.className.split(" ").filter(x => x !== name).concat(enabled ? [name] : []).join(" "); },
+      contains: name => this.className.split(" ").includes(name)
+    };
+  }
+  setAttribute(key, value) { this.attrs[key] = String(value); if (key === "class") this.className = value; }
+  getAttribute(key) { return this.attrs[key] ?? null; }
+  removeAttribute(key) { delete this.attrs[key]; }
+  append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
+  add(node) { this.append(node); }
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  set textContent(value) { this.text = String(value); this.children = []; }
+  get textContent() { return (this.text || "") + this.children.map(c => c.textContent).join(""); }
+  addEventListener(name, callback) { (this.events[name] ||= []).push(callback); }
+  emit(name, details = {}) { return Promise.all((this.events[name] || []).map(callback => callback({ preventDefault() {}, ...details }))); }
+  focus() {}
+  animate(frames, options) { const run = { frames, options, cancel() { run.cancelled = true; run.oncancel?.(); } }; this.animations.push(run); return run; }
+  click() { return this.emit("click"); }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this); }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.emit("close"); }
+  reset() { for (const node of this.querySelectorAll("input, select, textarea")) { node.value = node.defaultValue; node.checked = false; } }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  querySelectorAll(selector) {
+    const descendants = [];
+    const walk = node => { for (const child of node.children) { descendants.push(child); walk(child); } };
+    walk(this);
+    const simple = (node, token) => {
+      if (token.startsWith("#")) return node.attrs.id === token.slice(1);
+      if (token.startsWith(".")) return node.className.split(" ").includes(token.slice(1));
+      if (token.startsWith("[")) {
+        const match = token.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+        const value = match[1].startsWith("data-") ? node.dataset[match[1].slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] : node.getAttribute(match[1]);
+        return match[2] === undefined ? value !== undefined && value !== null : value === match[2];
+      }
+      const attr = token.indexOf("[");
+      if (attr > 0) return node.tagName === token.slice(0, attr) && simple(node, token.slice(attr));
+      return node.tagName === token;
+    };
+    return descendants.filter(node => selector.split(",").some(part => {
+      const tokens = part.trim().split(/\s+/);
+      if (!simple(node, tokens.pop())) return false;
+      let ancestor = node.parent;
+      while (tokens.length) {
+        const token = tokens.pop();
+        while (ancestor && !simple(ancestor, token)) ancestor = ancestor.parent;
+        if (!ancestor) return false;
+        ancestor = ancestor.parent;
+      }
+      return true;
+    }));
+  }
+}
+
+function makeDOM() {
+  const document = new Element("document");
+  const stack = [document];
+  const voids = new Set(["input", "meta", "link", "br", "hr", "img"]);
+  const ids = new Map();
+  for (const match of html.matchAll(/<\/?([a-z][\w-]*)\b([^>]*)>/gi)) {
+    const [full, tag, body] = match;
+    if (full.startsWith("</")) {
+      assert.equal(stack.at(-1).tagName, tag, "Unbalanced HTML: " + tag);
+      stack.pop();
+      continue;
+    }
+    const attrs = {};
+    for (const attr of body.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) attrs[attr[1]] = attr[2] ?? "";
+    const node = new Element(tag, attrs);
+    stack.at(-1).append(node);
+    if (attrs.id) { assert(!ids.has(attrs.id), "Duplicate id " + attrs.id); ids.set(attrs.id, node); }
+    if (!voids.has(tag) && !full.endsWith("/>")) stack.push(node);
+  }
+  assert.equal(stack.length, 1);
+  document.getElementById = id => ids.get(id) || null;
+  document.documentElement = document.querySelector("html");
+  document.body = document.querySelector("body");
+  document.createElement = tag => new Element(tag);
+  document.createElementNS = (_, tag) => new Element(tag);
+  for (const select of document.querySelectorAll("select")) select.value = select.defaultValue = select.children[0]?.value || "";
+  return document;
+}
+
+const storageKey = "my-day.entries.v1";
+const appearanceKey = "my-day.appearance.v2";
+function boot(saved, extra, failure = {}) {
+  const document = makeDOM();
+  const storage = new Map();
+  for (const [key,value] of Object.entries(failure.seedStorage || {})) storage.set(key,value);
+  if (saved !== undefined) storage.set(storageKey, typeof saved === "string" ? saved : JSON.stringify(saved));
+  if (extra !== undefined) storage.set(appearanceKey, typeof extra === "string" ? extra : JSON.stringify(extra));
+  const localStorage = {
+    getItem(key) { if (failure.read === key) throw Error("denied"); return storage.get(key) ?? null; },
+    setItem(key, value) { if (failure.write === key) throw Error("quota"); storage.set(key, value); },
+    removeItem(key) { if (failure.remove === key) throw Error("denied"); storage.delete(key); }
+  };
+  class DeviceDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [failure.now ?? Date.now()])); }
+    static now() { return failure.now ?? Date.now(); }
+  }
+  const media = new Element("media");
+  media.matches = Boolean(failure.dark);
+  const motion = new Element("motion");
+  motion.matches = Boolean(failure.reducedMotion);
+  const window = new Element("window");
+  window.matchMedia = query => query.includes("reduced-motion") ? motion : media;
+  const location = { hash: "", reload() { location.reloaded = true; } };
+  const canvasChecks = { drawCalls: [] };
+  const create = document.createElement;
+  document.createElement = tag => {
+    const node = create(tag);
+    if (tag === "canvas") {
+      node.getContext = () => failure.noCanvas ? null : { fillRect() {}, drawImage(...args) { canvasChecks.drawCalls.push(args); } };
+      node.toDataURL = (format, quality) => {
+        assert.equal(format, "image/jpeg"); assert.equal(quality, .85);
+        canvasChecks.width = node.width; canvasChecks.height = node.height;
+        return failure.largePhoto ? "data:image/jpeg;base64," + "A".repeat(210 * 1024) : "data:image/jpeg;base64,YWJj";
+      };
+    }
+    return node;
+  };
+  class FileReader {
+    readAsDataURL() { this.result = "data:image/png;base64,YWJj"; if (failure.readerError) this.onerror(); else this.onload(); }
+  }
+  class Image {
+    constructor() { this.naturalWidth = 800; this.naturalHeight = 600; }
+    set src(value) { if (failure.imageError) this.onerror(); else this.onload(); }
+  }
+  const downloads = {};
+  const context = vm.createContext({ document, localStorage, FileReader, Image, Blob, URL: { createObjectURL(blob) { downloads.blob = blob; return "blob:test"; }, revokeObjectURL() {} }, Date: DeviceDate, console, location, window, setTimeout() {}, clearTimeout() {}, setInterval() {}, Option: function(text, value) { return new Element("option", { value }); } });
+  vm.runInContext(fs.readFileSync(path.join(root,"backup.js"),"utf8"),context);
+  const instrumented = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = { localDate, shiftDate, weekStart, progressFor, scheduledEntries, renderToday, renderDashboard, changeDayEntry, saveAppearance, withToday, validState, selectWeek, ensureDay, validPhoto, photoFileError, normalizePhoto, categoryStyle, validAppearance, prepareBackup, stageImport, moodDates, graphValue, get state() { return state; }, get appearance() { return appearance; } };})();');
+  vm.runInContext(instrumented, context);
+  return { api: context.api, document, storage, failure, media, motion, window, location, downloads, canvasChecks, $: id => document.getElementById(id) };
+}
+
+const empty = boot();
+const today = empty.api.localDate();
+const yesterday = empty.api.shiftDate(today, -1);
+const habits = Array.from({ length: 5 }, (_, i) => ({ id: "h" + i, type: "habit", name: "Привычка " + i, description: "Описание <>&", category: i < 2 ? "Здоровье" : "Обучение", frequency: "daily", days: [], date: "" }));
+const oldDay = { entries: habits, completed: habits.map(e => e.id), priorities: [], notes: "Прошлые заметки\n<>&" };
+const week = empty.api.weekStart(today);
+const saved = { categories: [], entries: habits, days: { [yesterday]: oldDay, [today]: { entries: habits, completed: [], priorities: [], notes: "Сегодня" } }, reflections: { [week]: { win: "Победа", worked: "Получилось", improve: "Дальше" } } };
+const app = boot(saved);
+app.api.changeDayEntry("h0", "completed");
+app.api.changeDayEntry("h1", "completed");
+assert.equal(app.$("ring-percent").textContent, "40%");
+assert.equal(app.$("plant-caption").textContent, "Привычки: 2 из 5 · 40%");
+assert.equal(app.$("metric-done").textContent, "2");
+assert.equal(app.$("metric-waiting").textContent, "3");
+app.api.changeDayEntry("h1", "completed");
+assert.equal(app.$("ring-percent").textContent, "20%");
+const reload = boot(app.storage.get(storageKey), app.storage.get(appearanceKey));
+assert.equal(reload.$("ring-percent").textContent, "20%");
+assert.deepEqual(JSON.parse(app.storage.get(storageKey)).days[yesterday], oldDay);
+assert.deepEqual(JSON.parse(app.storage.get(storageKey)).reflections, saved.reflections);
+assert.equal(reload.$("day-notes").value, "Сегодня");
+
+// Search filters visible rows, never the calculation denominator.
+reload.$("search").value = " ПРИВЫЧКА 0 ";
+reload.$("search").emit("input");
+assert.equal(reload.$("today-list").children.length, 1);
+assert.equal(reload.$("ring-percent").textContent, "20%");
+
+// Starting is distinct from completion and survives a reload.
+const start = app.$("today-list").querySelectorAll('[data-day-action="started"]')[0];
+start.emit("click");
+assert.equal(app.$("metric-started").textContent, "1");
+assert.equal(app.$("ring-percent").textContent, "20%");
+app.api.changeDayEntry(start.dataset.entryId, "completed");
+assert.equal(app.$("metric-started").textContent, "0");
+app.api.changeDayEntry(start.dataset.entryId, "completed");
+assert.equal(app.$("metric-started").textContent, "0");
+
+// Tasks affect the ring, not the plant; priorities do not duplicate a task.
+const task = { ...habits[0], id: "t0", type: "task", name: "Задача" };
+const mixed = structuredClone(saved);
+mixed.entries = [...mixed.entries, task];
+mixed.days[today].entries = [...mixed.days[today].entries, task];
+mixed.days[today].completed = ["h0", "h1"];
+const mixedApp = boot(mixed);
+assert.equal(mixedApp.$("ring-percent").textContent, "33%");
+assert(mixedApp.$("plant-caption").textContent.endsWith("40%"));
+mixedApp.api.changeDayEntry("t0", "priorities");
+assert.equal(mixedApp.$("ring-percent").textContent, "33%");
+mixedApp.api.changeDayEntry("t0", "completed");
+assert.equal(mixedApp.$("ring-percent").textContent, "50%");
+assert(mixedApp.$("plant-caption").textContent.endsWith("40%"));
+
+// All habits completed, and undo removes the final glow.
+for (const habit of habits.slice(1)) app.api.changeDayEntry(habit.id, "completed");
+assert(app.$("progress-plant").classList.contains("is-grown"));
+app.api.changeDayEntry("h4", "completed");
+assert(!app.$("progress-plant").classList.contains("is-grown"));
+assert.equal(empty.$("ring-percent").textContent, "0%");
+assert(!empty.$("progress-plant").classList.contains("is-grown"));
+
+// Storage failures must preserve the confirmed progress and the original data.
+const before = app.storage.get(storageKey);
+app.failure.write = storageKey;
+app.api.changeDayEntry("h4", "completed");
+assert.equal(app.storage.get(storageKey), before);
+assert.equal(app.$("ring-percent").textContent, "80%");
+assert(!app.$("storage-error").hidden);
+const broken = boot("{broken");
+assert.equal(broken.storage.get(storageKey), "{broken");
+assert.equal(broken.$("save-entry").disabled, true);
+const brokenExtra = boot(saved, "{broken");
+assert.equal(brokenExtra.storage.get(appearanceKey), "{broken");
+assert.equal(brokenExtra.$("edit-profile").disabled, true);
+assert.equal(brokenExtra.api.validState(brokenExtra.api.state), true);
+const legacy = boot({ categories: [], entries: habits });
+assert.equal(legacy.$("metric-waiting").textContent, "5");
+assert.equal(legacy.$("ring-percent").textContent, "0%");
+
+// Existing form validations, schedule, edit/cancel, notes and reflection events.
+const editing = boot(saved);
+editing.document.querySelectorAll("[data-add]")[0].emit("click");
+assert.equal(editing.$("entry-dialog").open, true);
+editing.$("entry-name").value = "   ";
+editing.$("entry-form").emit("submit");
+assert.equal(editing.api.state.entries.length, 5);
+assert.equal(editing.$("entry-dialog").open, true);
+editing.$("entry-name").value = "Новая привычка";
+editing.$("entry-frequency").value = "weekly";
+editing.$("entry-form").emit("submit");
+assert.equal(editing.api.state.entries.length, 5);
+editing.document.querySelectorAll("#weekdays input")[0].checked = true;
+editing.$("entry-form").emit("submit");
+assert.equal(editing.api.state.entries.length, 6);
+assert.equal(editing.$("entry-dialog").open, false);
+assert.equal(editing.api.state.entries.at(-1).frequency, "weekly");
+const editButton = editing.$("entry-list").querySelectorAll("button").find(button => button.getAttribute("aria-label") === "Изменить: Привычка 0");
+editButton.emit("click");
+assert.equal(editing.$("entry-name").value, "Привычка 0");
+editing.$("entry-name").value = "Отменённая правка";
+editing.$("cancel-edit").emit("click");
+assert.equal(editing.api.state.entries[0].name, "Привычка 0");
+editing.$("day-notes").value = "Новые заметки\n<>&";
+editing.$("day-notes").emit("input");
+assert.equal(editing.api.state.days[today].notes, "Новые заметки\n<>&");
+editing.$("reflection-win").value = "Новая победа";
+editing.$("reflection-win").emit("input");
+assert.equal(editing.api.state.reflections[week].win, "Новая победа");
+assert.deepEqual(JSON.parse(editing.storage.get(storageKey)).days[yesterday], oldDay);
+
+// Optional personal data is local and independent from the original storage.
+const personal = boot(saved);
+const originalRecords = personal.storage.get(storageKey);
+personal.$("edit-profile").emit("click");
+personal.$("profile-input").value = "Тестовый профиль А";
+personal.$("profile-form").emit("submit");
+personal.document.querySelectorAll("[data-mood]")[3].emit("click");
+assert.equal(personal.$("profile-name").textContent, "Тестовый профиль А");
+assert.equal(personal.$("mood-label").textContent, "Хорошо");
+assert.equal(personal.storage.get(storageKey), originalRecords);
+const personalReload = boot(personal.storage.get(storageKey), personal.storage.get(appearanceKey));
+assert.equal(personalReload.$("profile-name").textContent, "Тестовый профиль А");
+assert.equal(personalReload.$("mood-label").textContent, "Хорошо");
+personalReload.$("clear-mood").emit("click");
+assert.equal(personalReload.$("mood-label").textContent, "Прислушайтесь к себе");
+
+// A real weighted weekly total, not an average of daily percentages.
+const weekData = structuredClone(saved);
+weekData.days = {};
+const prevWeek = empty.api.shiftDate(week, -7);
+weekData.days[prevWeek] = { entries: [habits[0]], completed: ["h0"], priorities: [], notes: "" };
+weekData.days[empty.api.shiftDate(prevWeek, 1)] = { entries: habits.slice(0, 3), completed: ["h0"], priorities: [], notes: "" };
+const weekly = boot(weekData);
+weekly.api.selectWeek(prevWeek);
+assert(weekly.$("week-summary").textContent.includes("50%"));
+assert(weekly.$("week-summary").textContent.includes("По сохранённым дням"));
+assert.equal(weekly.$("week-chart").children.length, 7);
+
+// The local midnight/month/year boundary preserves yesterday and resets daily UI.
+const midnight = boot({ categories: [], entries: habits }, undefined, { now: new Date(2026, 11, 31, 23, 59).getTime() });
+midnight.api.changeDayEntry("h0", "completed");
+midnight.$("today-list").querySelectorAll('[data-day-action="started"]')[0].emit("click");
+midnight.document.querySelectorAll("[data-mood]")[4].emit("click");
+midnight.$("day-notes").value = "Заметка 31 декабря";
+midnight.$("day-notes").emit("input");
+midnight.failure.now = new Date(2027, 0, 1, 0, 0).getTime();
+assert.equal(midnight.api.ensureDay(), true);
+assert.equal(midnight.$("ring-percent").textContent, "0%");
+assert.equal(midnight.$("metric-started").textContent, "0");
+assert.equal(midnight.$("mood-label").textContent, "Прислушайтесь к себе");
+assert.equal(midnight.$("day-notes").value, "");
+assert.equal(midnight.api.state.days["2026-12-31"].notes, "Заметка 31 декабря");
+assert.equal(midnight.api.state.days["2026-12-31"].completed[0], "h0");
+assert(midnight.$("month-title").textContent.includes("2027"));
+
+const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
+assert.equal(new Set(ids).size, ids.length, "Unique HTML IDs");
+for (const match of source.matchAll(/\$\("([^"]+)"\)/g)) assert(ids.includes(match[1]), "Missing element: " + match[1]);
+assert(!/https?:\/\//i.test(html), "No external assets");
+assert(!/\?{2,}|\uFFFD/.test(html + source + css), "UTF-8 content");
+assert(css.includes("prefers-reduced-motion: reduce"));
+console.log("PASS: HTML structure/runtime, 40% → 20%, reload, legacy storage/history, search, started state, tasks/priorities, plant/glow, storage failures, weighted week, form/validation/cancel, notes/reflection, profile/mood, local midnight/month/year. Layout and browser behavior require separate browser QA.");
+
+async function checkRefinements() {
+  const themes = boot(saved, undefined, { dark: true });
+  const root = themes.document.documentElement;
+  assert.equal(root.getAttribute("data-theme"), "dark");
+  assert.equal(themes.$("theme-select").value, "system");
+  themes.$("theme-select").value = "light";
+  await themes.$("theme-select").emit("change");
+  assert.equal(root.getAttribute("data-theme"), "light");
+  themes.media.matches = true;
+  await themes.media.emit("change");
+  assert.equal(root.getAttribute("data-theme"), "light", "Explicit choice takes precedence");
+  const themeReload = boot(themes.storage.get(storageKey), themes.storage.get(appearanceKey), { dark: true });
+  assert.equal(themeReload.document.documentElement.getAttribute("data-theme"), "light");
+  themes.$("theme-select").value = "system";
+  await themes.$("theme-select").emit("change");
+  themes.media.matches = false;
+  await themes.media.emit("change");
+  assert.equal(root.getAttribute("data-theme"), "light");
+  themes.media.matches = true;
+  await themes.media.emit("change");
+  assert.equal(root.getAttribute("data-theme"), "dark");
+  themes.failure.write = appearanceKey;
+  themes.$("theme-select").value = "light";
+  await themes.$("theme-select").emit("change");
+  assert.equal(root.getAttribute("data-theme"), "dark", "Failed write restores confirmed preference");
+
+  // Bootstrap and main script agree; bootstrap never writes to storage.
+  const bootstrap = fs.readFileSync(path.join(__dirname, "..", "theme-init.js"), "utf8");
+  for (const [theme, dark, expected] of [["light",true,"light"],["dark",false,"dark"],["system",true,"dark"],["system",false,"light"]]) {
+    const node = new Element("html");
+    vm.runInNewContext(bootstrap, { document: { documentElement: node }, localStorage: { getItem: () => JSON.stringify({ version:2, theme }) }, window: { matchMedia: () => ({ matches: dark }) } });
+    assert.equal(node.getAttribute("data-theme"), expected);
+  }
+
+  const categories = boot(saved);
+  await categories.document.querySelectorAll("[data-add]")[0].emit("click");
+  categories.$("entry-category").value = "Здоровье";
+  await categories.$("entry-category").emit("change");
+  const originalMain = categories.storage.get(storageKey);
+  categories.$("category-color").value = "rose";
+  categories.$("category-icon").value = "heart";
+  await categories.$("category-color").emit("change");
+  assert.equal(categories.$("category-preview").children[0].dataset.color, "rose");
+  assert.equal(categories.api.categoryStyle("Здоровье").color, "sage");
+  await categories.$("cancel-category-style").emit("click");
+  assert.equal(categories.$("category-color").value, "sage");
+  categories.$("category-color").value = "rose";
+  categories.$("category-icon").value = "heart";
+  await categories.$("apply-category-style").emit("click");
+  assert.equal(categories.api.categoryStyle("Здоровье").icon, "heart");
+  assert.equal(categories.$("today-list").children[0].children[0].dataset.color, "rose");
+  assert.equal(categories.storage.get(storageKey), originalMain);
+  const styleReload = boot(categories.storage.get(storageKey), categories.storage.get(appearanceKey));
+  assert.equal(styleReload.api.categoryStyle("Здоровье").color, "rose");
+  assert.equal(styleReload.api.categoryStyle("Обучение").color, "sage");
+  categories.failure.write = appearanceKey;
+  categories.$("category-color").value = "sky";
+  await categories.$("apply-category-style").emit("click");
+  assert.equal(categories.api.categoryStyle("Здоровье").color, "rose");
+  assert.equal(categories.$("category-style-error").hidden, false);
+  const unknownStyle = boot(saved, { version:2, categoryStyles: { "Здоровье": { color: "unknown", icon: "foreign" } } });
+  assert.equal(unknownStyle.api.categoryStyle("Здоровье").color, "sage");
+  assert.equal(unknownStyle.api.categoryStyle("Здоровье").icon, "leaf");
+
+  const onlyTasks = { categories: [], entries: [{ ...task }, { ...task, id:"t1" }], days: { [today]: { entries: [{ ...task }, { ...task,id:"t1" }], completed:["t0","t1"], priorities:[], notes:"" } } };
+  const tasksApp = boot(onlyTasks);
+  assert.equal(tasksApp.$("metric-done").textContent, "0");
+  assert.equal(tasksApp.$("ring-percent").textContent, "100%");
+  assert.equal(tasksApp.$("mobile-percent").textContent, "100%");
+  assert(tasksApp.$("plant-caption").textContent.endsWith("0%"));
+  assert(tasksApp.$("dialog-plant-caption").textContent.endsWith("0%"));
+  assert(!tasksApp.$("progress-plant").classList.contains("is-grown"));
+  const seven = structuredClone(saved);
+  seven.entries = [...seven.entries, { ...task }, { ...task, id: "t1" }];
+  seven.days[today].entries = seven.entries;
+  seven.days[today].completed = ["h0", "h1", "t0", "t1"];
+  const weighted = boot(seven);
+  assert.equal(weighted.$("ring-percent").textContent, "57%");
+  assert(weighted.$("plant-caption").textContent.endsWith("40%"));
+  assert.equal(weighted.$("metric-done").textContent,"2");
+  assert.equal(weighted.$("metric-waiting").textContent,"3");
+  assert(html.includes("Привычки и задачи</p><div class=\"ring-wrap\""));
+  assert(html.includes("Только привычки"));
+
+  const panels = boot(saved);
+  assert(!panels.$("records").open && !panels.$("notes").open && !panels.$("history").open);
+  panels.location.hash = "#records";
+  await panels.window.emit("hashchange");
+  assert(panels.$("records").open);
+  panels.failure.write = storageKey;
+  panels.$("day-notes").value = "Несохранённая заметка";
+  await panels.$("day-notes").emit("input");
+  assert(panels.$("notes").open);
+  panels.$("reflection-win").value = "Несохранённая рефлексия";
+  await panels.$("reflection-win").emit("input");
+  assert(panels.$("history").open);
+  await panels.$("open-plant").emit("click");
+  assert(panels.$("plant-dialog").open);
+  await panels.$("close-plant").emit("click");
+  assert(!panels.$("plant-dialog").open);
+
+  // Photo decoding/canvas are mocked, while the app's async pipeline and state are real.
+  const profile = boot(saved);
+  const photo = "data:image/jpeg;base64,YWJj";
+  const jpegFile = { type:"image/jpeg", size:1024, slice() { return { async arrayBuffer() { return Uint8Array.from([255,216,255,0,0,0,0,0,0,0,0,0]).buffer; } }; } };
+  assert(profile.api.photoFileError({ type:"image/svg+xml", size:100 }));
+  assert(profile.api.photoFileError({ type:"image/png", size:6*1024*1024 }));
+  assert(profile.api.photoFileError({ type:"image/png", size:0 }));
+  assert(!profile.api.validPhoto("data:image/svg+xml;base64,YWJj"));
+  assert(!profile.api.validPhoto("https://example.test/photo.jpg"));
+  assert.equal(await profile.api.normalizePhoto(jpegFile), photo);
+  assert.equal(profile.canvasChecks.width,256);
+  assert.equal(profile.canvasChecks.height,256);
+  assert.deepEqual(profile.canvasChecks.drawCalls[0].slice(1),[100,0,600,600,0,0,256,256]);
+  await assert.rejects(profile.api.normalizePhoto({ ...jpegFile, type:"image/png" }), /формату/);
+  for (const issue of ["readerError","imageError","noCanvas","largePhoto"]) {
+    profile.failure[issue] = true;
+    await assert.rejects(profile.api.normalizePhoto(jpegFile));
+    delete profile.failure[issue];
+  }
+  await profile.$("edit-profile").emit("click");
+  profile.$("photo-file").files = [jpegFile];
+  await profile.$("photo-file").emit("change");
+  assert.equal(profile.$("photo-preview").src,photo);
+  assert.equal(profile.api.appearance.photo,"");
+  await profile.$("close-profile").emit("click");
+  assert.equal(profile.api.appearance.photo,"");
+  await profile.$("edit-profile").emit("click");
+  await profile.$("photo-file").emit("change");
+  profile.$("profile-input").value = "Тестовый профиль А";
+  await profile.$("profile-form").emit("submit");
+  const avatarReload = boot(profile.storage.get(storageKey),profile.storage.get(appearanceKey));
+  assert.equal(avatarReload.$("profile-photo").src,photo);
+  assert.equal(avatarReload.$("profile-photo").hidden,false);
+  await avatarReload.$("edit-profile").emit("click");
+  await avatarReload.$("remove-photo").emit("click");
+  await avatarReload.$("close-profile").emit("click");
+  assert.equal(avatarReload.api.appearance.photo,photo);
+  await avatarReload.$("edit-profile").emit("click");
+  await avatarReload.$("remove-photo").emit("click");
+  avatarReload.failure.write = appearanceKey;
+  avatarReload.$("profile-input").value = "Не сохранено";
+  await avatarReload.$("profile-form").emit("submit");
+  assert.equal(avatarReload.api.appearance.photo,photo);
+  assert.equal(avatarReload.api.appearance.name,"Тестовый профиль А");
+  assert(avatarReload.$("profile-dialog").open);
+  assert.equal(avatarReload.$("profile-error").hidden,false);
+  delete avatarReload.failure.write;
+  await avatarReload.$("profile-form").emit("submit");
+  assert.equal(avatarReload.api.appearance.photo,"");
+  assert.equal(avatarReload.$("profile-photo").hidden,true);
+  assert.deepEqual(JSON.parse(profile.storage.get(storageKey)).days[yesterday],oldDay);
+  const race = boot(saved);
+  await race.$("edit-profile").emit("click");
+  let resolveHeader;
+  const delayedFile = { ...jpegFile, slice() { return { arrayBuffer: () => new Promise(resolve => { resolveHeader = resolve; }) }; } };
+  race.$("photo-file").files = [delayedFile];
+  const pending = race.$("photo-file").emit("change");
+  assert.equal(race.$("save-profile").disabled,true);
+  await race.$("close-profile").emit("click");
+  await race.$("edit-profile").emit("click");
+  resolveHeader(await jpegFile.slice().arrayBuffer());
+  await pending;
+  assert.equal(race.$("photo-preview").hidden,true,"Cancelled async preview cannot enter a reopened dialog");
+  assert.equal(race.api.appearance.photo,"");
+  assert.equal(race.$("save-profile").disabled,false);
+  console.log("PASS: theme persistence/system/bootstrap/failure, category preview/apply/cancel/fallback, distinct habit/task scopes, mobile overview/dialog, disclosures/recovery, photo format/size/decode/crop/preview/cancel/save/reload/delete/quota. Browser rendering and real image decoding remain separate QA.");
+}
+async function checkFinal() {
+  const extra = {version:2,name:"Тестовый профиль А",theme:"dark",photo:"data:image/jpeg;base64,YWJj",moods:{[yesterday]:3,[today]:4},categoryStyles:{"Здоровье":{color:"lavender",icon:"dumbbell"}},started:{[today]:["h1"]}};
+  const sourceApp = boot(saved,extra);
+  sourceApp.api.changeDayEntry("h0","completed");
+  const fill = sourceApp.$("goal-list").querySelector(".goal-track").children[0];
+  assert.equal(fill.animations.length,1);
+  assert.equal(fill.animations[0].frames[0].width,"0%");
+  assert.equal(fill.animations[0].frames[1].width,"50%");
+  sourceApp.motion.matches = true;
+  await sourceApp.motion.emit("change");
+  assert(fill.animations[0].cancelled);
+  const still = boot(saved,undefined,{reducedMotion:true});
+  still.api.changeDayEntry("h0","completed");
+  assert.equal(still.$("goal-list").querySelector(".goal-track").children[0].animations.length,0);
+  for(const habit of habits.slice(1)) sourceApp.api.changeDayEntry(habit.id,"completed");
+  assert.equal(sourceApp.$("progress-plant").querySelector(".plant-halo").style.opacity,"1");
+  for(const leaf of sourceApp.$("progress-plant").querySelectorAll(".plant-leaf")) assert.equal(leaf.style["--leaf-scale"],1);
+  assert.equal(sourceApp.api.categoryStyle("Здоровье").icon,"dumbbell");
+  await sourceApp.$("export-backup").emit("click");
+  const text = await sourceApp.downloads.blob.text();
+  const exported = JSON.parse(text);
+  assert.equal(exported.data.appearance.photo,extra.photo);
+  assert.equal(exported.data.appearance.moods[yesterday],3);
+  assert.equal(exported.data.appearance.theme,"dark");
+  assert.deepEqual(exported.data.entries.days[yesterday],oldDay);
+  assert.deepEqual(exported.data.entries.reflections,saved.reflections);
+  const target = boot({categories:[],entries:[]},{version:2,name:"До импорта",theme:"light"});
+  target.storage.set("other-app","preserved");
+  const oldTarget = target.storage.get(storageKey);
+  const oldSettings = target.storage.get(appearanceKey);
+  const beforeSelect = [...target.storage];
+  target.$("import-backup").files = [{size:text.length,text:async()=>text}];
+  await target.$("import-backup").emit("change");
+  assert(target.$("import-dialog").open);
+  assert.deepEqual([...target.storage],beforeSelect,"Selecting a file cannot mutate storage");
+  await target.$("cancel-import").emit("click");
+  assert.deepEqual([...target.storage],beforeSelect,"Cancel preserves current data");
+  await target.$("import-backup").emit("change");
+  await target.$("confirm-import").emit("click");
+  assert(target.location.reloaded);
+  assert.equal(target.storage.get("other-app"),"preserved");
+  const restoredApp = boot(undefined,undefined,{seedStorage:Object.fromEntries(target.storage)});
+  assert.equal(restoredApp.$("ring-percent").textContent,"100%");
+  assert.equal(restoredApp.$("profile-name").textContent,"Тестовый профиль А");
+  assert.equal(restoredApp.document.documentElement.getAttribute("data-theme"),"dark");
+  assert.equal(restoredApp.$("profile-photo").src,extra.photo);
+  assert.equal(restoredApp.$("mood-label").textContent,"Отлично");
+  assert.deepEqual(JSON.parse(restoredApp.storage.get(storageKey)).days[yesterday],oldDay);
+  assert.equal(restoredApp.$("restore-backup").disabled,false);
+  await restoredApp.$("restore-backup").emit("click");
+  assert(restoredApp.$("import-dialog").open);
+  await restoredApp.$("confirm-import").emit("click");
+  assert.equal(restoredApp.storage.get(storageKey),oldTarget);
+  assert.equal(restoredApp.storage.get(appearanceKey),oldSettings);
+
+  const badFiles = ["{bad",text.replace('"version": 1','"version": 8')];
+  const invalidState = JSON.parse(text);
+  invalidState.data.entries.entries.push(invalidState.data.entries.entries[0]);
+  badFiles.push(JSON.stringify(invalidState));
+  const invalidPhoto = JSON.parse(text);
+  invalidPhoto.data.appearance.photo = "data:image/svg+xml;base64,YWJj";
+  badFiles.push(JSON.stringify(invalidPhoto));
+  const invalidMood = JSON.parse(text);
+  invalidMood.data.appearance.moods["2026-02-30"] = 7;
+  badFiles.push(JSON.stringify(invalidMood));
+  const invalidHistory = JSON.parse(text);
+  invalidHistory.data.entries.days[yesterday].completed.push("missing-id");
+  badFiles.push(JSON.stringify(invalidHistory));
+  for(const bad of badFiles) {
+    const page = boot(saved,extra);
+    const before = [...page.storage];
+    page.$("import-backup").files = [{size:bad.length,text:async()=>bad}];
+    await page.$("import-backup").emit("change");
+    assert.equal(page.$("backup-error").hidden,false);
+    assert(!page.$("import-dialog").open);
+    assert.deepEqual([...page.storage],before);
+  }
+  const huge = boot(saved);
+  huge.$("import-backup").files = [{size:11*1024*1024,text:async()=>{throw Error("Must not read oversize file");}}];
+  await huge.$("import-backup").emit("change");
+  assert(huge.$("backup-error").textContent.includes("10 МиБ"));
+  const blocked = boot(saved);
+  blocked.failure.write = storageKey;
+  blocked.$("day-notes").value="Несохранённый текст";
+  await blocked.$("day-notes").emit("input");
+  await blocked.$("export-backup").emit("click");
+  assert.equal(blocked.downloads.blob,undefined);
+  assert(blocked.$("notes").open);
+
+  const main = {categories:[],entries:habits,days:{}};
+  for(const [date,count] of [["2026-11-23",0],["2026-11-24",1],["2026-11-25",3],["2026-11-26",4]]) main.days[date]={entries:habits.slice(0,4),completed:habits.slice(0,count).map(h=>h.id),priorities:[],notes:""};
+  main.days["2026-11-22"]={entries:[],completed:[],priorities:[],notes:""};
+  const moodData = {version:2,moods:{"2026-11-23":4,"2026-10-12":1,"2026-11-28":4}};
+  const calendar = boot(main,moodData,{now:new Date(2026,10,27,12).getTime()});
+  const cells = calendar.$("month-grid").children;
+  for(const [date,level] of [["23","zero"],["24","low"],["25","medium"],["26","full"],["28","future"],["21","unknown"],["22","empty"]]) {
+    const cell = cells.find(node=>node.dataset.date === "2026-11-"+date);
+    assert.equal(cell.dataset.productivity,level);
+  }
+  assert.equal(calendar.api.moodDates().length,7);
+  assert(calendar.$("mood-history-grid").children.find(cell=>cell.dataset.date === "2026-11-23").getAttribute("aria-label").includes("Отлично"));
+  assert(calendar.$("mood-history-grid").children.find(cell=>cell.dataset.date === "2026-11-28").getAttribute("aria-label").includes("Ещё впереди"));
+  calendar.$("mood-period").value="month";
+  await calendar.$("mood-period").emit("change");
+  assert.equal(calendar.api.moodDates("month","2026-11-27").length,30);
+  assert.equal(calendar.api.moodDates("month","2024-02-15").length,29);
+  await calendar.$("mood-previous").emit("click");
+  assert(calendar.$("mood-history-grid").children.find(cell=>cell.dataset.date === "2026-10-12").getAttribute("aria-label").includes("Грустно"));
+  await calendar.$("mood-current").emit("click");
+  assert(calendar.$("mood-next").disabled);
+  const quote = calendar.$("daily-quote").textContent;
+  const moodReload=boot(undefined,undefined,{seedStorage:Object.fromEntries(calendar.storage),now:calendar.failure.now});
+  assert.equal(moodReload.$("daily-quote").textContent,quote);
+  assert.equal(moodReload.api.appearance.moods["2026-10-12"],1);
+  calendar.failure.now=new Date(2026,10,28,0,0).getTime();
+  calendar.api.ensureDay();
+  assert.notEqual(calendar.$("daily-quote").textContent,quote);
+  assert(css.includes("261px") && css.includes("124px") && css.includes("330px"));
+  const interruptedSeed = Object.fromEntries(sourceApp.storage);
+  interruptedSeed["my-day.backup.pending.v1"] = "{broken";
+  const interrupted = boot(undefined,undefined,{seedStorage:interruptedSeed});
+  assert.equal(interrupted.$("save-entry").disabled,true);
+  assert.equal(interrupted.$("theme-select").disabled,true);
+  assert.equal(interrupted.$("import-backup").disabled,true);
+  assert.equal(interrupted.storage.get(storageKey),interruptedSeed[storageKey]);
+  assert.equal(interrupted.storage.get(appearanceKey),interruptedSeed[appearanceKey]);
+  assert.equal(interrupted.storage.get("my-day.backup.pending.v1"),"{broken");
+  assert(html.indexOf('src="backup.js"') < html.indexOf('src="theme-init.js"'));
+  console.log("PASS: final persistence/backup UI/download payload/validation/confirmation/cancel/restore, all saved fields, calendar buckets/future/unknown/empty, mood week/month/leap year, daily quotes, smooth graph values/reduced-motion cancellation, full plant and expanded categories.");
+}
+(async()=>{ await checkRefinements(); await checkFinal(); })().catch(error => { console.error(error); process.exitCode = 1; });

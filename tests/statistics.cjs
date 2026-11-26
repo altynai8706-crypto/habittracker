@@ -104,13 +104,14 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
     // Basic acceptance flow through the actual form, checkboxes and reload.
     for (let i = 1; i <= 5; i++) {
+      await evaluate(`document.querySelector('[data-add]').click()`);
       await setField('entry-name', `Привычка ${i}`);
       await click('save-entry');
     }
     await evaluate(`document.querySelectorAll('#today-list input[type=checkbox]')[0].click()`);
     await evaluate(`document.querySelectorAll('#today-list input[type=checkbox]')[1].click()`);
     assert.match(await text('statistics-today'), /40%/);
-    assert.match(await text('day-progress-text'), /40%/);
+    assert.match(await text('ring-percent'), /40%/);
     await evaluate(`document.querySelectorAll('#today-list input[type=checkbox]')[0].click()`);
     assert.match(await text('statistics-today'), /20%/);
     await reload();
@@ -128,6 +129,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     const original = await readState();
     original.days['2026-11-25'] = day(original.entries, [original.entries[0].id]);
     await seed(original);
+    await evaluate(`document.getElementById('records').open = true`);
     await evaluate(`document.querySelector('#entry-list button').click()`);
     await setField('entry-description', 'Новое описание');
     await click('save-entry');
@@ -165,6 +167,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(await evaluate(`document.getElementById('next-week').disabled`), true);
 
     // Reflection isolation, special characters, clearing and failure recovery.
+    await evaluate(`document.getElementById('history').open = true`);
     const reflection = 'Победа <>&\nПрогулка';
     await setField('reflection-win', reflection);
     await setField('reflection-worked', 'Маленькие шаги');
@@ -209,6 +212,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     // Small-screen geometry, full calendar and controls; capture visual evidence.
     await evaluate(`window.testNow = '2026-11-26T12:00:00+05:00'; window.dispatchEvent(new Event('focus'));`);
     await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: false });
+    await evaluate(`document.getElementById('history').open = true`);
     assert.equal(await evaluate('document.documentElement.scrollWidth <= 375'), true);
     assert.equal(await evaluate(`document.querySelector('#habit-calendar tbody tr').children.length`), 22);
     assert.equal(await evaluate(`Array.from(document.querySelectorAll('button, textarea, select, input:not([type=checkbox])'))
@@ -252,6 +256,69 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.match(await text('statistics-today'), /Выполнено 0 из 1/);
     assert.equal(await evaluate(`document.querySelectorAll('#habit-calendar thead th').length`), 22);
 
+    // Release checks: real image decoding, theme/profile/mood persistence and backup UI.
+    await evaluate(`sessionStorage.setItem('testNow', window.testNow);
+      const theme = document.getElementById('theme-select');
+      theme.value = 'dark'; theme.dispatchEvent(new Event('change'));
+      document.getElementById('edit-profile').click();
+      document.getElementById('profile-input').value = 'Тестовый профиль';`);
+    await evaluate(`(async () => {
+      const canvas = document.createElement('canvas'); canvas.width = 12; canvas.height = 8;
+      const context = canvas.getContext('2d'); context.fillStyle = '#7ca287'; context.fillRect(0,0,12,8);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      const transfer = new DataTransfer(); transfer.items.add(new File([blob], 'synthetic-test.png', { type: 'image/png' }));
+      const input = document.getElementById('photo-file'); input.files = transfer.files;
+      input.dispatchEvent(new Event('change'));
+    })()`);
+    for (let i = 0; i < 100; i++) {
+      if (await evaluate(`!document.getElementById('save-profile').disabled && !document.getElementById('photo-preview').hidden`)) break;
+      await delay(30);
+    }
+    assert.equal(await evaluate(`document.getElementById('photo-preview').hidden`), false);
+    await click('save-profile');
+    await evaluate(`document.querySelector('[data-mood="3"]').click()`);
+    await reload();
+    assert.equal(await evaluate(`document.documentElement.dataset.theme`), 'dark');
+    assert.equal(await text('profile-name'), 'Тестовый профиль');
+    assert.equal(await text('mood-label'), 'Хорошо');
+    assert.equal(await evaluate(`document.getElementById('profile-photo').naturalWidth`), 256);
+    assert.equal(await evaluate(`document.querySelector('[data-mood="3"]').getAttribute('aria-pressed')`), 'true');
+    await evaluate(`document.getElementById('mood-history').open = true;
+      const period = document.getElementById('mood-period'); period.value = 'month'; period.dispatchEvent(new Event('change'));`);
+    assert.equal(await evaluate(`document.querySelectorAll('#mood-history-grid [data-date]').length`), 31);
+    assert.match(await evaluate(`document.querySelector('#mood-history-grid [data-date="2027-01-04"]').getAttribute('aria-label')`), /Хорошо/);
+    await evaluate(`document.getElementById('backup-panel').open = true;
+      window.beforeImport = {
+        main: localStorage.getItem('my-day.entries.v1'),
+        settings: localStorage.getItem('my-day.appearance.v2')
+      };
+      const appearance = JSON.parse(beforeImport.settings); appearance.name = 'Тест после импорта';
+      window.importText = JSON.stringify({ format: 'my-day-backup', version: 1, exportedAt: new Date().toISOString(),
+        data: { entries: JSON.parse(beforeImport.main), appearance } });
+      const transfer = new DataTransfer(); transfer.items.add(new File([importText], 'synthetic-backup.json', { type: 'application/json' }));
+      const input = document.getElementById('import-backup'); input.files = transfer.files; input.dispatchEvent(new Event('change'));`);
+    for (let i = 0; i < 100; i++) {
+      if (await evaluate(`document.getElementById('import-dialog').open`)) break;
+      await delay(30);
+    }
+    assert.equal(await evaluate(`document.getElementById('import-dialog').open`), true);
+    assert.equal(await evaluate(`localStorage.getItem('my-day.entries.v1') === beforeImport.main && localStorage.getItem('my-day.appearance.v2') === beforeImport.settings`), true);
+    await click('confirm-import');
+    await delay(150);
+    await waitForPage();
+    assert.equal(await text('profile-name'), 'Тест после импорта');
+    assert.equal(await evaluate(`document.getElementById('profile-photo').naturalWidth`), 256);
+    await click('restore-backup');
+    assert.equal(await evaluate(`document.getElementById('import-dialog').open`), true);
+    await click('confirm-import');
+    await delay(150);
+    await waitForPage();
+    assert.equal(await text('profile-name'), 'Тестовый профиль');
+    assert.equal(await evaluate(`document.documentElement.dataset.theme`), 'dark');
+    assert.equal(await text('mood-label'), 'Хорошо');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= 375'), true);
+    assert.deepEqual(await evaluate('window.testErrors'), []);
+
     // Invalid storage must remain intact, and writing must be disabled.
     await evaluate(`localStorage.setItem('my-day.entries.v1', '{broken')`);
     await reload();
@@ -259,7 +326,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(await evaluate(`document.getElementById('reflection-win').readOnly`), true);
     assert.equal(await evaluate(`document.getElementById('save-entry').disabled`), true);
     assert.deepEqual(await evaluate('window.testErrors'), []);
-    console.log('PASS: form, progress, weekly totals, calendar, history, reflection, rollover, storage failure and 375px layout');
+    console.log('PASS: real browser form/progress/F5/statistics/history/reflection/rollover/storage failure/375px; theme, generated photo decoding, profile and mood persistence; JSON file validation/confirmation/import/reload/restore');
     await send('Browser.close');
   } finally {
     browser.kill();
