@@ -17,6 +17,10 @@
   let editingId = null;
   let deletingId = null;
   let loadFailed = false;
+  let activeDate = localDate();
+  let dayTimer;
+  const noteDrafts = new Map();
+  const notes = $("day-notes");
 
   function message(id, text = "") {
     $(id).textContent = text;
@@ -35,7 +39,7 @@
   function validState(value) {
     if (!value || !Array.isArray(value.categories) || !Array.isArray(value.entries)) return false;
     const categories = [...builtInCategories, ...value.categories];
-    return value.categories.every(item => typeof item === "string" && item.trim()) &&
+    return validHistory(value) && value.categories.every(item => typeof item === "string" && item.trim()) &&
       new Set(categories.map(item => item.trim().toLocaleLowerCase("ru"))).size === categories.length &&
       new Set(value.entries.map(item => item && item.id)).size === value.entries.length &&
       value.entries.every(item => item && typeof item.id === "string" && item.id &&
@@ -45,6 +49,53 @@
         item.days.every(day => Number.isInteger(day) && day >= 0 && day <= 6) &&
         (item.frequency !== "weekly" || item.days.length > 0) &&
         (item.frequency !== "once" || (item.type === "task" && typeof item.date === "string" && validDate(item.date))));
+  }
+
+  function validHistory(value) {
+    if (value.days === undefined) return true;
+    if (!value.days || typeof value.days !== "object" || Array.isArray(value.days)) return false;
+    return Object.entries(value.days).every(([key, day]) => validDate(key) && day &&
+      typeof day.notes === "string" && Array.isArray(day.entries) &&
+      validState({ categories: value.categories, entries: day.entries }) &&
+      Array.isArray(day.completed) && Array.isArray(day.priorities) && day.priorities.length <= 3 &&
+      [day.completed, day.priorities].every(ids => new Set(ids).size === ids.length &&
+        ids.every(id => typeof id === "string" && day.entries.some(entry => entry.id === id))) &&
+      day.priorities.every(id => day.entries.some(entry => entry.id === id && entry.type === "task")));
+  }
+
+  function localDate(now = new Date()) {
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  }
+
+  function scheduledEntries(entries, key) {
+    const [year, month, day] = key.split("-").map(Number);
+    const local = new Date(0);
+    local.setFullYear(year, month - 1, day);
+    local.setHours(12, 0, 0, 0);
+    return entries.filter(entry => entry.frequency === "daily" ||
+      (entry.frequency === "weekly" && entry.days.includes(local.getDay())) ||
+      (entry.frequency === "once" && entry.date === key));
+  }
+
+  function dayState(key = activeDate, source = state) {
+    return source.days?.[key] || { entries: [], completed: [], priorities: [], notes: "" };
+  }
+
+  // Only today's snapshot changes. Past snapshots stay independent of the live list.
+  function withToday(source) {
+    const key = localDate();
+    const previous = dayState(key, source);
+    const entries = scheduledEntries(source.entries, key).map(entry => ({ ...entry, days: [...entry.days] }));
+    const day = {
+      ...previous, entries,
+      completed: previous.completed.filter(id => entries.some(entry => entry.id === id)),
+      priorities: previous.priorities.filter(id => entries.some(entry => entry.id === id && entry.type === "task"))
+    };
+    const days = { ...source.days, [key]: day };
+    for (const [draftDate, text] of noteDrafts) {
+      days[draftDate] = { ...(days[draftDate] || dayState(draftDate, source)), notes: text };
+    }
+    return { ...source, days };
   }
 
   try {
@@ -62,16 +113,134 @@
   function persist(next) {
     if (loadFailed) return false;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      state = next;
+      const saved = withToday(next);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+      state = saved;
+      noteDrafts.clear();
       message("storage-error");
+      renderNoteStatus();
       return true;
     } catch {
-      message("storage-error", "Не удалось сохранить изменения. Введённые данные остались в форме. Проверьте свободное место и доступ к хранилищу браузера и попробуйте снова.");
-      $("storage-error").scrollIntoView({ block: "nearest" });
+      message("storage-error", "Не удалось сохранить изменения. Введённый текст оставлен на странице. Проверьте свободное место и доступ к хранилищу браузера и попробуйте снова.");
+      renderNoteStatus();
       return false;
     }
   }
+
+  function renderNoteStatus() {
+    $("retry-notes").hidden = noteDrafts.size === 0 || loadFailed;
+    $("notes-status").textContent = loadFailed ? "Сохранение недоступно." :
+      noteDrafts.size ? "Есть несохранённые заметки. Скопируйте текст или повторите сохранение." : "Все изменения заметок сохранены.";
+    const earlier = [...noteDrafts].filter(([key]) => key !== activeDate);
+    $("notes-recovery").hidden = earlier.length === 0;
+    $("notes-recovery-text").value = earlier.map(([key, text]) => `${key}\n${text}`).join("\n\n");
+  }
+
+  function renderToday(loadNotes = false) {
+    const entries = scheduledEntries(state.entries, activeDate);
+    const day = dayState();
+    const done = entries.filter(entry => day.completed.includes(entry.id)).length;
+    const percent = entries.length ? Math.round(done / entries.length * 100) : 0;
+    $("today-date").textContent = new Date(`${activeDate}T12:00:00`).toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    $("day-progress-text").textContent = `Выполнено ${done} из ${entries.length} · ${percent}%`;
+    $("day-progress").value = percent;
+    $("empty-day").hidden = entries.length > 0;
+    $("today-list").replaceChildren();
+    const ordered = [...entries.filter(entry => day.priorities.includes(entry.id)), ...entries.filter(entry => !day.priorities.includes(entry.id))];
+    ordered.forEach(entry => {
+      const completed = day.completed.includes(entry.id);
+      const priority = day.priorities.includes(entry.id);
+      const item = element("li", `entry${completed ? " is-complete" : ""}${priority ? " is-priority" : ""}`);
+      const meta = element("div", "entry-meta");
+      meta.append(element("span", "", entry.type === "habit" ? "Привычка" : "Задача"), element("span", "", entry.category));
+      if (priority) meta.append(element("span", "", "Приоритет дня"));
+      item.append(meta, element("h3", "", entry.name));
+      if (entry.description) item.append(element("p", "entry-description", entry.description));
+      const actions = element("div", "actions");
+      const label = element("label", "completion");
+      const checkbox = element("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = completed;
+      checkbox.disabled = loadFailed;
+      checkbox.dataset.entryId = entry.id;
+      checkbox.dataset.dayAction = "completed";
+      checkbox.setAttribute("aria-label", `Выполнено: ${entry.name}`);
+      checkbox.addEventListener("change", () => changeDayEntry(entry.id, "completed"));
+      label.append(checkbox, element("span", "", completed ? "Выполнено" : "Отметить"));
+      actions.append(label);
+      if (entry.type === "task") {
+        const button = element("button", "secondary priority-button", priority ? "Снять приоритет" : "В приоритет");
+        button.type = "button";
+        button.disabled = loadFailed;
+        button.dataset.entryId = entry.id;
+        button.dataset.dayAction = "priorities";
+        button.setAttribute("aria-pressed", String(priority));
+        button.setAttribute("aria-label", `${priority ? "Снять приоритет" : "В приоритет"}: ${entry.name}`);
+        button.addEventListener("click", () => changeDayEntry(entry.id, "priorities"));
+        actions.append(button);
+      }
+      item.append(actions);
+      $("today-list").append(item);
+    });
+    if (loadNotes) notes.value = noteDrafts.has(activeDate) ? noteDrafts.get(activeDate) : day.notes;
+    notes.readOnly = loadFailed;
+    renderNoteStatus();
+  }
+
+  function changeDayEntry(id, field) {
+    // A click on yesterday's still-visible row must not mark a different day.
+    if (ensureDay()) return;
+    const day = dayState();
+    const entry = scheduledEntries(state.entries, activeDate).find(item => item.id === id);
+    if (!entry || (field === "priorities" && entry.type !== "task")) return;
+    const selected = day[field].includes(id);
+    if (field === "priorities" && !selected && day.priorities.length >= 3) {
+      message("day-message", "Можно выбрать до трёх задач дня");
+      return;
+    }
+    const updated = { ...day, [field]: selected ? day[field].filter(value => value !== id) : [...day[field], id] };
+    const saved = persist({ ...state, days: { ...state.days, [activeDate]: updated } });
+    if (saved) message("day-message");
+    renderToday();
+    const control = [...$("today-list").querySelectorAll("[data-day-action]")].find(node => node.dataset.entryId === id && node.dataset.dayAction === field);
+    if (control) control.focus();
+  }
+
+  function scheduleDayCheck() {
+    clearTimeout(dayTimer);
+    const now = new Date();
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    dayTimer = setTimeout(() => { ensureDay(); scheduleDayCheck(); }, Math.max(1, midnight - now));
+  }
+
+  function ensureDay() {
+    const key = localDate();
+    if (key === activeDate) return false;
+    activeDate = key;
+    if (!loadFailed) persist(state);
+    renderToday(true);
+    message("day-message", "Новый день. Ваш план обновлён.");
+    scheduleDayCheck();
+    return true;
+  }
+
+  notes.addEventListener("beforeinput", () => { ensureDay(); });
+  notes.addEventListener("input", event => {
+    // Fallback for input methods that do not send beforeinput after waking.
+    const inserted = event.data;
+    if (ensureDay()) {
+      if (typeof inserted !== "string") return;
+      notes.value += inserted;
+    }
+    noteDrafts.set(activeDate, notes.value);
+    persist(state);
+  });
+  $("retry-notes").addEventListener("click", () => { ensureDay(); persist(state); renderToday(true); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { ensureDay(); scheduleDayCheck(); } });
+  window.addEventListener("focus", () => { ensureDay(); scheduleDayCheck(); });
+  window.addEventListener("pageshow", () => { ensureDay(); scheduleDayCheck(); });
+  // Also catches a device clock/time zone change while the page is visible.
+  setInterval(ensureDay, 30000);
 
   function renderCategories(selected = category.value || "Другое") {
     category.replaceChildren();
@@ -117,6 +286,8 @@
   }
 
   function renderEntries() {
+    ensureDay();
+    renderToday();
     $("entry-list").replaceChildren();
     $("empty-list").hidden = state.entries.length > 0;
     $("entry-count").textContent = String(state.entries.length);
@@ -169,6 +340,7 @@
 
   form.addEventListener("submit", event => {
     event.preventDefault();
+    ensureDay();
     message("form-error");
     message("status");
     const days = dayInputs.filter(input => input.checked).map(input => Number(input.value));
@@ -242,6 +414,7 @@
   $("cancel-delete").addEventListener("click", () => $("delete-dialog").close());
   $("delete-dialog").addEventListener("close", () => { deletingId = null; });
   $("confirm-delete").addEventListener("click", () => {
+    ensureDay();
     const id = deletingId;
     message("status");
     const saved = persist({ ...state, entries: state.entries.filter(item => item.id !== id) });
@@ -254,6 +427,9 @@
     $("list-title").focus();
   });
 
+  if (!loadFailed) persist(state);
+  renderToday(true);
+  scheduleDayCheck();
   renderCategories("Другое");
   renderEntries();
   updateSchedule();

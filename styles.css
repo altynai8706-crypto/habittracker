@@ -63,6 +63,24 @@ footer { margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--border
 dialog { color: inherit; background: #fffefb; width: min(440px, calc(100% - 32px)); border: 1px solid var(--border); border-radius: 18px; padding: 26px; overflow-wrap: anywhere; }
 dialog::backdrop { background: #20332366; }
 dialog .actions { margin-top: 22px; }
+.day-panel { margin-bottom: 28px; }
+.day-panel .section-heading { margin-bottom: 8px; }
+#today-date { margin: 0 0 20px; }
+.day-progress { font-size: 15px; font-weight: 600; }
+#day-progress { display: block; width: 100%; height: 12px; margin: 10px 0 18px; border: 0; border-radius: 12px; overflow: hidden; background: #e8ecdf; accent-color: var(--green); }
+#day-progress::-webkit-progress-bar { background: #e8ecdf; }
+#day-progress::-webkit-progress-value { background: var(--green); border-radius: 12px; }
+#day-progress::-moz-progress-bar { background: var(--green); }
+#today-list { list-style: none; padding: 0; margin: 18px 0 24px; display: grid; gap: 12px; }
+#today-list .entry { padding: 16px; }
+.entry.is-complete { background: #f1f5eb; }
+.entry.is-complete h3 { text-decoration: line-through; color: #5a665c; }
+.entry.is-priority { border-color: #72926e; }
+.completion { display: inline-flex; gap: 10px; align-items: center; min-height: 46px; padding: 10px; border: 1px solid var(--border); border-radius: 9px; cursor: pointer; }
+.priority-button[aria-pressed="true"] { background: #e4eddf; border-color: #72926e; }
+.day-notes { margin-top: 24px; }
+#notes-recovery { margin: 16px 0; }
+#retry-notes { margin-top: 8px; }
 @media (max-width: 540px) {
   .page { width: calc(100% - 28px); margin-top: 28px; }
   .panel { padding: 20px 16px; border-radius: 16px; }

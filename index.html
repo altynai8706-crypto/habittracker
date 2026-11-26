@@ -17,6 +17,24 @@
     </header>
 
     <p id="storage-error" class="error" role="alert" hidden></p>
+    <section class="panel day-panel" aria-labelledby="day-title">
+      <div class="section-heading"><h2 id="day-title">Мой день</h2></div>
+      <p id="today-date" class="hint"></p>
+      <div class="day-progress" role="status"><span id="day-progress-text">Выполнено 0 из 0 · 0%</span></div>
+      <progress id="day-progress" max="100" value="0" aria-label="Прогресс дня"></progress>
+      <p class="hint">Выберите до трёх приоритетных задач — они появятся сверху.</p>
+      <p id="day-message" class="status" role="status"></p>
+      <p id="empty-day" class="empty" hidden>На сегодня пока ничего не запланировано.</p>
+      <ul id="today-list" aria-label="План на сегодня"></ul>
+      <label class="day-notes" for="day-notes">Заметки дня <span class="hint">сохраняются автоматически</span></label>
+      <textarea id="day-notes" rows="4" placeholder="Мысли, идеи и всё, что хочется сохранить" aria-describedby="notes-status"></textarea>
+      <p id="notes-status" class="hint" role="status"></p>
+      <div id="notes-recovery" class="inset" hidden>
+        <label for="notes-recovery-text">Несохранённые заметки прошлых дней</label>
+        <textarea id="notes-recovery-text" rows="4" readonly></textarea>
+      </div>
+      <button id="retry-notes" type="button" class="secondary" hidden>Повторить сохранение заметок</button>
+    </section>
     <section class="panel" aria-labelledby="form-title">
       <div class="section-heading"><span class="section-number" aria-hidden="true">01</span><h2 id="form-title">Новая запись</h2></div>
       <form id="entry-form" novalidate>
