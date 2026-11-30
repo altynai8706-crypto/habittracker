@@ -24,6 +24,7 @@
   let activeDate = localDate();
   let dayTimer;
   const noteDrafts = new Map();
+  const quantityDrafts = new Map();
   const notes = $("day-notes");
   let selectedWeek = weekStart(activeDate);
   const reflectionDrafts = new Map();
@@ -321,7 +322,8 @@
     const habits = scheduledEntries(state.entries, activeDate).filter(entry => entry.type === "habit");
     const completed = dayState().completed;
     const done = habits.filter(entry => completed.includes(entry.id)).length;
-    const started = habits.filter(entry => !completed.includes(entry.id) && (appearance.started[activeDate] || []).includes(entry.id)).length;
+    const started = habits.filter(entry => !completed.includes(entry.id) && (entry.quantityGoal ?
+      (dayState().quantities?.[entry.id] ?? 0) > 0 : (appearance.started[activeDate] || []).includes(entry.id))).length;
     $("metric-done").textContent = done;
     $("metric-started").textContent = started;
     $("metric-waiting").textContent = habits.length - done - started;
@@ -504,7 +506,7 @@
       details.append(element("summary", "", "Подробнее"), element("p", "", entry.description));
       content.append(details);
     }
-    if (entry.quantityGoal) content.append(element("p", "hint", quantityText(entry)));
+    if (entry.quantityGoal) content.append(renderQuantity(entry, day));
     if (entry.type === "habit" && !entry.quantityGoal && !completed) {
       const started = (appearance.started[activeDate] || []).includes(entry.id);
       const start = element("button", `start-button${started ? " is-started" : ""}`);
@@ -536,7 +538,7 @@
     checkbox.setAttribute("aria-label", `Выполнено: ${entry.name}`);
     checkbox.addEventListener("change", () => changeDayEntry(entry.id, "completed"));
     label.append(checkbox);
-    actions.append(label);
+    if (!entry.quantityGoal) actions.append(label);
     if (entry.type === "task") {
       const button = element("button", "secondary priority-button", priority ? "Снять приоритет" : "В приоритет");
       button.type = "button";
@@ -550,6 +552,95 @@
     }
     item.append(categoryIcon(entry), content, actions);
     return item;
+  }
+
+  // Add decimal integers at a common scale to avoid binary floating point drift.
+  function quantityDelta(value, step, direction) {
+    const parts = number => {
+      const [mantissa, exponent = "0"] = String(number).split("e");
+      const [whole, fraction = ""] = mantissa.split(".");
+      const scale = fraction.length - Number(exponent);
+      return { integer: BigInt(whole + fraction) * 10n ** BigInt(Math.max(0, -scale)), scale: Math.max(0, scale) };
+    };
+    const a = parts(value), b = parts(step);
+    const scale = Math.max(a.scale, b.scale);
+    const sum = a.integer * 10n ** BigInt(scale - a.scale) +
+      BigInt(direction) * b.integer * 10n ** BigInt(scale - b.scale);
+    if (sum <= 0n) return 0;
+    const digits = sum.toString().padStart(scale + 1, "0");
+    return Math.min(1000000, Number(scale ? digits.slice(0, -scale) + "." + digits.slice(-scale) : digits));
+  }
+
+  function renderQuantity(entry, day) {
+    const key = activeDate + ":" + entry.id;
+    const dateKey = activeDate;
+    const amount = day.quantities?.[entry.id] ?? 0;
+    const goal = entry.quantityGoal;
+    const percent = Math.min(100, Math.round(100 * amount / goal.target));
+    const box = element("form", "quantity-control");
+    box.dataset.entryId = entry.id;
+    const label = element("label", "quantity-label", `Количество · ${goal.unit}`);
+    const input = element("input");
+    input.type = "text";
+    input.setAttribute("inputmode", "decimal");
+    input.setAttribute("aria-label", `Количество: ${entry.name}, ${goal.unit}`);
+    input.value = quantityDrafts.get(key) ?? formatQuantity(amount);
+    input.disabled = loadFailed;
+    input.addEventListener("input", () => quantityDrafts.set(key, input.value));
+    label.append(input);
+    const buttons = element("div", "quantity-buttons");
+    const error = element("p", "error");
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+    const apply = (direction, focusAction) => {
+      quantityDrafts.set(key, input.value);
+      if (ensureDay() || dateKey !== activeDate || loadFailed) return;
+      const current = scheduledEntries(state.entries, activeDate).find(item => item.id === entry.id && item.quantityGoal);
+      if (!current) return;
+      const value = parseQuantityInput(input.value);
+      if (!validQuantityNumber(value)) {
+        error.textContent = "Введите число от 0 до 1 000 000. Можно использовать запятую или точку.";
+        error.hidden = false;
+        input.setAttribute("aria-invalid", "true");
+        input.focus();
+        return;
+      }
+      const next = direction ? quantityDelta(value, current.quantityGoal.step ?? 1, direction) : value;
+      const previous = dayState();
+      const updated = { ...previous, quantities: { ...previous.quantities, [entry.id]: next } };
+      // persist/withToday derives completed and writes both fields in one operation.
+      if (!persist({ ...state, days: { ...state.days, [activeDate]: updated } })) {
+        error.textContent = "Не удалось сохранить количество. Повторите попытку.";
+        error.hidden = false;
+        return;
+      }
+      quantityDrafts.delete(key);
+      renderToday();
+      const row = [...$("today-list").querySelectorAll(".quantity-control")].find(node => node.dataset.entryId === entry.id);
+      row?.querySelector(`[data-quantity-action="${focusAction}"]`)?.focus();
+    };
+    for (const [text, action, direction] of [["−", "minus", -1], ["+", "plus", 1], ["Сохранить", "save", 0]]) {
+      const button = element("button", "secondary", text);
+      button.type = direction ? "button" : "submit";
+      button.disabled = loadFailed;
+      button.dataset.quantityAction = action;
+      button.setAttribute("aria-label", direction ? `${text} ${formatQuantity(goal.step ?? 1)} ${goal.unit}: ${entry.name}` : `Сохранить количество: ${entry.name}`);
+      if (direction) button.addEventListener("click", () => apply(direction, action));
+      buttons.append(button);
+    }
+    box.addEventListener("submit", event => { event.preventDefault(); apply(0, "save"); });
+    input.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); apply(0, "save"); }
+    });
+    const progress = element("progress", "quantity-progress");
+    progress.max = 100;
+    progress.value = percent;
+    progress.setAttribute("aria-label", `Прогресс: ${entry.name}`);
+    progress.setAttribute("aria-valuetext", `${formatQuantity(amount)} из ${formatQuantity(goal.target)} ${goal.unit} · ${percent}%`);
+    box.append(label, buttons, element("p", "hint", `Шаг: ${formatQuantity(goal.step ?? 1)} ${goal.unit}`),
+      element("p", "quantity-result", `${formatQuantity(amount)} из ${formatQuantity(goal.target)} · ${percent}%`), progress,
+      element("p", "hint", amount >= goal.target ? "Выполнено" : amount > 0 ? "В процессе" : "Ожидает"), error);
+    return box;
   }
 
   function message(id, text = "") {

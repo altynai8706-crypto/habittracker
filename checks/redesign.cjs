@@ -742,4 +742,80 @@ async function checkQuantityConfiguration() {
   console.log("PASS: quantity configuration/decimals/steps/edit/cancel/reload, legacy data, goal/history validation, backup round-trip and invalid import isolation, storage failure.");
 }
 
-(async()=>{ await checkRefinements(); await checkFinal(); await checkQuantityConfiguration(); })().catch(error => { console.error(error); process.exitCode = 1; });
+async function checkDailyQuantity() {
+  const reading = { ...habits[0], id: "reading", quantityGoal: { target: 20, step: 5, unit: "минут" } };
+  const ordinary = { ...habits[1], id: "ordinary" };
+  const app = boot({ categories: [], entries: [ordinary, reading] });
+  const row = () => app.$("today-list").querySelector(".quantity-control");
+  const input = () => row().querySelector("input");
+  const press = action => row().querySelector(`[data-quantity-action="${action}"]`).emit("click");
+  const enter = async value => { input().value = value; await input().emit("input"); await row().emit("submit"); };
+  const amount = () => app.api.state.days[today].quantities?.reading ?? 0;
+  app.api.changeDayEntry("ordinary", "completed");
+  await enter("10");
+  assert.equal(amount(), 10);
+  assert(row().textContent.includes("10 из 20 · 50%"));
+  assert.equal(app.$("ring-percent").textContent, "50%");
+  assert.equal(app.$("metric-started").textContent, "1");
+  await press("plus");
+  assert(row().textContent.includes("15 из 20 · 75%"));
+  await press("plus");
+  assert.equal(app.$("ring-percent").textContent, "100%");
+  assert.equal(app.$("metric-done").textContent, "2");
+  assert.equal(app.$("plant-caption").textContent, "Привычки: 2 из 2 · 100%");
+  assert(app.$("streak-count").textContent.includes("1"));
+  await press("minus");
+  assert.equal(amount(), 15);
+  assert.equal(app.$("ring-percent").textContent, "50%");
+  await enter("25");
+  assert.equal(amount(), 25);
+  assert.equal(row().querySelector("progress").value, 100);
+  assert.equal(boot(app.storage.get(storageKey)).api.state.days[today].quantities.reading, 25);
+  for (const bad of ["-1", "", "Infinity", "1000001", "abc"]) {
+    await enter(bad);
+    await press("minus");
+    assert.equal(amount(), 25);
+    assert.equal(input().value, bad);
+    assert.equal(input().getAttribute("aria-invalid"), "true");
+  }
+  await enter("0,1");
+  await press("minus");
+  assert.equal(amount(), 0);
+  await enter("999999");
+  await press("plus");
+  assert.equal(amount(), 1000000);
+  await enter("0");
+  app.failure.write = storageKey;
+  input().value = "20";
+  await input().emit("input");
+  await row().emit("submit");
+  assert.equal(amount(), 0);
+  assert.equal(input().value, "20");
+  assert.equal(app.$("ring-percent").textContent, "50%");
+  app.api.renderToday();
+  assert.equal(input().value, "20", "Draft survives other interface updates");
+  delete app.failure.write;
+  await row().emit("submit");
+  assert.equal(amount(), 20);
+  assert(app.api.validState(app.api.state));
+  for (const [target, step, values] of [[1.5, .25, ["0,75", "1.5", "1,75"]], [5000, 500, ["2750", "4999"]], [.3, .1, []]]) {
+    const record = { ...reading, quantityGoal: { target, step, unit: "единиц" } };
+    const test = boot({ categories: [], entries: [record] });
+    const control = () => test.$("today-list").querySelector(".quantity-control");
+    for (const value of values) {
+      control().querySelector("input").value = value;
+      await control().emit("submit");
+      const n = Number(value.replace(",", "."));
+      assert.equal(test.api.state.days[today].quantities.reading, n);
+      assert.equal(test.api.state.days[today].completed.includes("reading"), n >= target);
+    }
+    if (target === .3) {
+      for (let i = 0; i < 3; i++) await control().querySelector('[data-quantity-action="plus"]').emit("click");
+      assert.equal(test.api.state.days[today].quantities.reading, .3);
+      assert(test.api.state.days[today].completed.includes("reading"));
+    }
+  }
+  console.log("PASS: daily quantities, decimal buttons, limits, automatic completion/metrics/plant/streak, validation, reload and retry after storage failure.");
+}
+
+(async()=>{ await checkRefinements(); await checkFinal(); await checkQuantityConfiguration(); await checkDailyQuantity(); })().catch(error => { console.error(error); process.exitCode = 1; });

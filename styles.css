@@ -647,3 +647,12 @@ footer { padding-top: 12px; margin-top: 16px; }
   .mood-history, .backup-panel { width: min(100%,320px); margin-inline: auto; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+.quantity-control { display: grid; gap: 7px; margin-top: 8px; min-width: 0; }
+.quantity-label { display: grid; gap: 5px; overflow-wrap: anywhere; }
+.quantity-control input { width: 100%; min-width: 44px; min-height: 44px; }
+.quantity-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.quantity-buttons button { min-width: 44px; min-height: 44px; padding: 6px 10px; }
+.quantity-control p { margin: 0; overflow-wrap: anywhere; }
+.quantity-progress { width: 100%; height: 12px; accent-color: var(--green, #66865c); }
+#today-list .entry:has(.quantity-control) .today-content { grid-column: 2 / -1; }
+#today-list .entry:has(.quantity-control) .today-controls { display: none; }

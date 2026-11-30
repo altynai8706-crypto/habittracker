@@ -175,6 +175,63 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     await setField('quantity-step', '500');
     await click('save-entry');
     assert.deepEqual((await readState()).entries.at(-1).quantityGoal, { target: 5000, unit: 'шагов', step: 500 });
+    // Daily quantity controls in the actual DOM, keyboard submit and reload.
+    const quantitySelector = `.quantity-control[data-entry-id="${water.id}"]`;
+    const quantityInput = quantitySelector + ' input';
+    const setQuantity = value => evaluate(`{
+      const input = document.querySelector(${JSON.stringify(quantityInput)});
+      input.value = ${JSON.stringify(value)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }`);
+    const quantityButton = action => evaluate(`document.querySelector(${JSON.stringify(quantitySelector + ' [data-quantity-action="')} + ${JSON.stringify(action)} + '"]').click()`);
+    const waterAmount = async () => (await readState()).days['2026-11-26'].quantities[water.id];
+    await setQuantity('0,75');
+    await evaluate(`document.querySelector(${JSON.stringify(quantityInput)}).focus()`);
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    assert.equal(await waterAmount(), .75);
+    for (let i = 0; i < 3; i++) await quantityButton('plus');
+    assert.equal(await waterAmount(), 1.5);
+    assert((await readState()).days['2026-11-26'].completed.includes(water.id));
+    await quantityButton('plus');
+    assert.equal(await waterAmount(), 1.75);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(quantitySelector + ' progress')}).value`), 100);
+    await reload();
+    assert.equal(await waterAmount(), 1.75);
+    await quantityButton('minus');
+    await quantityButton('minus');
+    assert.equal(await waterAmount(), 1.25);
+    assert(!(await readState()).days['2026-11-26'].completed.includes(water.id));
+    await setQuantity('-1');
+    await quantityButton('plus');
+    assert.equal(await waterAmount(), 1.25);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(quantityInput)}).value`), '-1');
+    await evaluate(`window.originalSetItem = Storage.prototype.setItem; Storage.prototype.setItem = function(key, value) {
+      if (key === 'my-day.entries.v1') throw Error('test quota');
+      return window.originalSetItem.call(this, key, value);
+    }`);
+    await setQuantity('1,5');
+    await quantityButton('save');
+    assert.equal(await waterAmount(), 1.25);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(quantityInput)}).value`), '1,5');
+    await evaluate('Storage.prototype.setItem = window.originalSetItem');
+    await quantityButton('save');
+    assert.equal(await waterAmount(), 1.5);
+    for (const theme of ['light', 'dark']) {
+      await setField('theme-select', theme);
+      await evaluate(`document.getElementById('theme-select').dispatchEvent(new Event('change'))`);
+      await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
+      assert(await evaluate(`(() => {
+        const row = document.querySelector(${JSON.stringify(quantitySelector)});
+        return document.documentElement.scrollWidth <= innerWidth &&
+          !row.closest('li').querySelector('input[type=checkbox]') &&
+          [...row.querySelectorAll('button, input')].every(node => {
+            const rect = node.getBoundingClientRect();
+            return rect.width >= 44 && rect.height >= 44 && rect.right <= innerWidth;
+          });
+      })()`), 'Daily quantity controls fit 375 px in ' + theme);
+    }
+    console.log('PASS: daily quantity input/Enter/buttons/completion/reload/storage retry and 44 px controls at 375 px in both themes');
     await seed(beforeQuantity);
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     console.log('PASS: quantity configuration in browser, decimals/step/reload/cancel/validation, light and dark form at 375 px');
