@@ -7,6 +7,10 @@
   const $ = id => document.getElementById(id);
   const form = $("entry-form");
   const type = $("entry-type");
+  const tracking = $("entry-tracking");
+  const quantityTarget = $("quantity-target");
+  const quantityUnit = $("quantity-unit");
+  const quantityStep = $("quantity-step");
   const name = $("entry-name");
   const description = $("entry-description");
   const category = $("entry-category");
@@ -500,7 +504,8 @@
       details.append(element("summary", "", "Подробнее"), element("p", "", entry.description));
       content.append(details);
     }
-    if (entry.type === "habit" && !completed) {
+    if (entry.quantityGoal) content.append(element("p", "hint", quantityText(entry)));
+    if (entry.type === "habit" && !entry.quantityGoal && !completed) {
       const started = (appearance.started[activeDate] || []).includes(entry.id);
       const start = element("button", `start-button${started ? " is-started" : ""}`);
       start.append(svgIcon("clock"));
@@ -524,7 +529,8 @@
     const checkbox = element("input");
     checkbox.type = "checkbox";
     checkbox.checked = completed;
-    checkbox.disabled = loadFailed;
+    checkbox.disabled = loadFailed || Boolean(entry.quantityGoal);
+    if (entry.quantityGoal) checkbox.title = "Выполнение определяется количеством";
     checkbox.dataset.entryId = entry.id;
     checkbox.dataset.dayAction = "completed";
     checkbox.setAttribute("aria-label", `Выполнено: ${entry.name}`);
@@ -560,6 +566,34 @@
     return year > 0 && local.getFullYear() === year && local.getMonth() === month - 1 && local.getDate() === day;
   }
 
+  function validQuantityNumber(value, positive = false) {
+    return typeof value === "number" && Number.isFinite(value) && value <= 1000000 && (positive ? value > 0 : value >= 0);
+  }
+
+  function parseQuantityInput(value) {
+    const text = value.trim();
+    if (!/^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(text)) return NaN;
+    return Number(text.replace(",", "."));
+  }
+
+  function validQuantityGoal(entry) {
+    if (!Object.hasOwn(entry, "quantityGoal")) return true;
+    const goal = entry.quantityGoal;
+    return entry.type === "habit" && goal && typeof goal === "object" && !Array.isArray(goal) &&
+      validQuantityNumber(goal.target, true) && typeof goal.unit === "string" && Boolean(goal.unit.trim()) &&
+      (!Object.hasOwn(goal, "step") || validQuantityNumber(goal.step, true));
+  }
+
+  function validDayQuantities(day) {
+    if (Object.hasOwn(day, "quantities")) {
+      if (!day.quantities || typeof day.quantities !== "object" || Array.isArray(day.quantities)) return false;
+      if (!Object.entries(day.quantities).every(([id, amount]) => validQuantityNumber(amount) &&
+        day.entries.some(entry => entry.id === id && entry.quantityGoal))) return false;
+    }
+    return day.entries.every(entry => !entry.quantityGoal ||
+      day.completed.includes(entry.id) === ((day.quantities?.[entry.id] ?? 0) >= entry.quantityGoal.target));
+  }
+
   function validState(value) {
     if (!value || !Array.isArray(value.categories) || !Array.isArray(value.entries)) return false;
     const categories = [...builtInCategories, ...value.categories];
@@ -568,7 +602,7 @@
       new Set(value.entries.map(item => item && item.id)).size === value.entries.length &&
       value.entries.every(item => item && typeof item.id === "string" && item.id &&
         ["habit", "task"].includes(item.type) && typeof item.name === "string" && item.name.trim() &&
-        typeof item.description === "string" && categories.includes(item.category) &&
+        typeof item.description === "string" && categories.includes(item.category) && validQuantityGoal(item) &&
         ["daily", "weekly", "once"].includes(item.frequency) && Array.isArray(item.days) &&
         item.days.every(day => Number.isInteger(day) && day >= 0 && day <= 6) &&
         (item.frequency !== "weekly" || item.days.length > 0) &&
@@ -584,7 +618,7 @@
       Array.isArray(day.completed) && Array.isArray(day.priorities) && day.priorities.length <= 3 &&
       [day.completed, day.priorities].every(ids => new Set(ids).size === ids.length &&
         ids.every(id => typeof id === "string" && day.entries.some(entry => entry.id === id))) &&
-      day.priorities.every(id => day.entries.some(entry => entry.id === id && entry.type === "task")));
+      day.priorities.every(id => day.entries.some(entry => entry.id === id && entry.type === "task")) && validDayQuantities(day));
   }
 
   function localDate(now = new Date()) {
@@ -791,12 +825,16 @@
   function withToday(source) {
     const key = localDate();
     const previous = dayState(key, source);
-    const entries = scheduledEntries(source.entries, key).map(entry => ({ ...entry, days: [...entry.days] }));
+    const entries = scheduledEntries(source.entries, key).map(entry => ({ ...entry, days: [...entry.days],
+      ...(entry.quantityGoal ? { quantityGoal: { ...entry.quantityGoal } } : {}) }));
     const day = {
       ...previous, entries,
-      completed: previous.completed.filter(id => entries.some(entry => entry.id === id)),
+      completed: entries.filter(entry => entry.quantityGoal ?
+        (previous.quantities?.[entry.id] ?? 0) >= entry.quantityGoal.target : previous.completed.includes(entry.id)).map(entry => entry.id),
       priorities: previous.priorities.filter(id => entries.some(entry => entry.id === id && entry.type === "task"))
     };
+    if (previous.quantities) day.quantities = Object.fromEntries(Object.entries(previous.quantities)
+      .filter(([id]) => entries.some(entry => entry.id === id && entry.quantityGoal)));
     const days = { ...source.days, [key]: day };
     for (const [draftDate, text] of noteDrafts) {
       days[draftDate] = { ...(days[draftDate] || dayState(draftDate, source)), notes: text };
@@ -881,7 +919,7 @@
     if (ensureDay()) return;
     const day = dayState();
     const entry = scheduledEntries(state.entries, activeDate).find(item => item.id === id);
-    if (!entry || (field === "priorities" && entry.type !== "task")) return;
+    if (!entry || entry.quantityGoal || (field === "priorities" && entry.type !== "task")) return;
     const selected = day[field].includes(id);
     if (field === "priorities" && !selected && day.priorities.length >= 3) {
       message("day-message", "Можно выбрать до трёх задач дня");
@@ -956,11 +994,27 @@
     $("date-field").hidden = frequency.value !== "once";
     date.disabled = frequency.value !== "once";
     dayInputs.forEach(input => { input.disabled = frequency.value !== "weekly"; });
+    updateQuantityFields();
+  }
+
+  function updateQuantityFields() {
+    const previous = state.entries.find(entry => entry.id === editingId);
+    type.disabled = Boolean(previous?.quantityGoal);
+    $("tracking-field").hidden = type.value !== "habit";
+    tracking.disabled = Boolean(previous) || type.value !== "habit";
+    const quantitative = type.value === "habit" && tracking.value === "quantity";
+    $("quantity-fields").hidden = !quantitative;
+    for (const input of [quantityTarget, quantityUnit, quantityStep]) input.disabled = !quantitative;
+    $("tracking-locked").hidden = !previous || type.value !== "habit";
   }
 
   function resetForm() {
     form.reset();
     editingId = null;
+    tracking.value = "checkbox";
+    quantityTarget.value = "";
+    quantityUnit.value = "";
+    quantityStep.value = "1";
     category.value = "Другое";
     $("form-title").textContent = "Новая запись";
     $("save-entry").textContent = "Добавить";
@@ -989,6 +1043,15 @@
     return `Разовая задача · ${day}.${month}.${year}`;
   }
 
+  function quantityText(entry) {
+    const goal = entry.quantityGoal;
+    return `Цель: ${formatQuantity(goal.target)} ${goal.unit} · Шаг: ${formatQuantity(goal.step ?? 1)}`;
+  }
+
+  function formatQuantity(value) {
+    return value.toLocaleString("ru-RU", { useGrouping: false, maximumSignificantDigits: 21 });
+  }
+
   function renderEntries() {
     ensureDay();
     renderToday();
@@ -1003,6 +1066,7 @@
       item.append(meta, element("h3", "", entry.name));
       if (entry.description) item.append(element("p", "entry-description", entry.description));
       item.append(element("p", "entry-schedule", scheduleText(entry)));
+      if (entry.quantityGoal) item.append(element("p", "entry-schedule", quantityText(entry)));
       const actions = element("div", "actions");
       for (const [label, action] of [["Изменить", () => edit(entry.id)], ["Удалить", () => requestDelete(entry.id)]]) {
         const button = element("button", "secondary", label);
@@ -1021,6 +1085,10 @@
     resetForm();
     editingId = id;
     type.value = entry.type;
+    tracking.value = entry.quantityGoal ? "quantity" : "checkbox";
+    quantityTarget.value = entry.quantityGoal ? formatQuantity(entry.quantityGoal.target) : "";
+    quantityUnit.value = entry.quantityGoal?.unit || "";
+    quantityStep.value = formatQuantity(entry.quantityGoal?.step ?? 1);
     name.value = entry.name;
     description.value = entry.description;
     category.value = entry.category;
@@ -1066,11 +1134,31 @@
       return;
     }
     const previous = state.entries.find(item => item.id === editingId);
+    const quantitative = type.value === "habit" && tracking.value === "quantity";
+    if (previous && (Boolean(previous.quantityGoal) !== quantitative || (previous.quantityGoal && type.value !== "habit"))) {
+      message("form-error", "Для другого способа учёта создайте отдельную привычку.");
+      return;
+    }
+    let quantityGoal;
+    if (quantitative) {
+      const target = parseQuantityInput(quantityTarget.value);
+      const step = parseQuantityInput(quantityStep.value);
+      const invalid = !validQuantityNumber(target, true) ? quantityTarget :
+        !quantityUnit.value.trim() ? quantityUnit : !validQuantityNumber(step, true) ? quantityStep : null;
+      if (invalid) {
+        message("form-error", invalid === quantityUnit ? "Введите единицу измерения." :
+          "Цель и шаг должны быть числами больше 0 и не больше 1 000 000.");
+        invalid.focus();
+        return;
+      }
+      quantityGoal = { ...previous?.quantityGoal, target, unit: quantityUnit.value.trim(), step };
+    }
     const entry = {
       ...previous,
       id: editingId || `entry-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       type: type.value, name: name.value.trim(), description: description.value.trim(), category: category.value,
-      frequency: frequency.value, days: frequency.value === "weekly" ? days : [], date: frequency.value === "once" ? date.value : ""
+      frequency: frequency.value, days: frequency.value === "weekly" ? days : [], date: frequency.value === "once" ? date.value : "",
+      ...(quantityGoal ? { quantityGoal } : {})
     };
     const entries = editingId ? state.entries.map(item => item.id === editingId ? entry : item) : [...state.entries, entry];
     if (!persist({ ...state, entries })) return;
@@ -1117,6 +1205,7 @@
   });
   $("cancel-edit").addEventListener("click", () => { $("entry-dialog").close(); resetForm(); });
   type.addEventListener("change", updateSchedule);
+  tracking.addEventListener("change", updateQuantityFields);
   frequency.addEventListener("change", updateSchedule);
   $("cancel-delete").addEventListener("click", () => $("delete-dialog").close());
   $("delete-dialog").addEventListener("close", () => { deletingId = null; });

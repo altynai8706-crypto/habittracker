@@ -75,6 +75,16 @@
           <label>Тип<select id="entry-type"><option value="habit">Привычка</option><option value="task">Задача</option></select></label>
           <label>Название <span class="hint">обязательно</span><input id="entry-name" required placeholder="Например, утренняя зарядка"></label>
         </div>
+        <label id="tracking-field">Учёт<select id="entry-tracking"><option value="checkbox">Галочка</option><option value="quantity">Количество</option></select></label>
+        <div id="quantity-fields" class="inset" hidden>
+          <div class="form-grid">
+            <label>Дневная цель<input id="quantity-target" type="text" inputmode="decimal" required placeholder="Например, 1,5"></label>
+            <label>Единица<input id="quantity-unit" required placeholder="Например, литра"></label>
+          </div>
+          <label>Шаг «+» и «−»<input id="quantity-step" type="text" inputmode="decimal" required value="1" aria-describedby="quantity-hint"></label>
+          <p id="quantity-hint" class="hint">Цель и шаг больше нуля. Можно вводить дроби с запятой или точкой. Смена единицы меняет подпись без пересчёта количества.</p>
+        </div>
+        <p id="tracking-locked" class="hint" hidden>Способ учёта выбран при создании. Для другого способа создайте отдельную привычку.</p>
         <label>Подробное описание <span class="hint">необязательно</span><textarea id="entry-description" rows="3" placeholder="Что поможет вам приступить?"></textarea></label>
         <div class="category-row">
           <label>Категория<select id="entry-category"></select></label>

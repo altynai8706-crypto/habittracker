@@ -322,7 +322,8 @@ const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
 assert.equal(new Set(ids).size, ids.length, "Unique HTML IDs");
 for (const match of source.matchAll(/\$\("([^"]+)"\)/g)) assert(ids.includes(match[1]), "Missing element: " + match[1]);
 assert(!/https?:\/\//i.test(html), "No external assets");
-assert(!/\?{2,}|\uFFFD/.test(html + source + css), "UTF-8 content");
+// The JavaScript nullish-coalescing operator (??) is valid source, not garbled text.
+assert(!/\uFFFD/.test(html + source + css), "UTF-8 content");
 assert(css.includes("prefers-reduced-motion: reduce"));
 console.log("PASS: HTML structure/runtime, 40% → 20%, reload, legacy storage/history, search, started state, tasks/priorities, plant/glow, storage failures, weighted week, form/validation/cancel, notes/reflection, profile/mood, local midnight/month/year. Layout and browser behavior require separate browser QA.");
 
@@ -624,4 +625,121 @@ async function checkFinal() {
   assert(html.indexOf('src="backup.js"') < html.indexOf('src="theme-init.js"'));
   console.log("PASS: final persistence/backup UI/download payload/validation/confirmation/cancel/restore, all saved fields, calendar buckets/future/unknown/empty, mood week/month/leap year, daily quotes, smooth graph values/reduced-motion cancellation, full plant and expanded categories.");
 }
-(async()=>{ await checkRefinements(); await checkFinal(); })().catch(error => { console.error(error); process.exitCode = 1; });
+async function checkQuantityConfiguration() {
+  const app = boot(saved);
+  const openNew = async () => {
+    await app.document.querySelectorAll("[data-add]")[0].emit("click");
+    app.$("entry-name").value = "Вода";
+    app.$("entry-tracking").value = "quantity";
+    await app.$("entry-tracking").emit("change");
+    app.$("quantity-target").value = "1,5";
+    app.$("quantity-unit").value = " литра ";
+    app.$("quantity-step").value = "0.25";
+  };
+  await openNew();
+  assert.equal(app.$("quantity-fields").hidden, false);
+  for (const [id, bad] of [["quantity-target", "0"], ["quantity-target", "-1"], ["quantity-target", "1000001"],
+    ["quantity-target", "Infinity"], ["quantity-target", "1,2.3"], ["quantity-target", ""],
+    ["quantity-unit", "   "], ["quantity-step", "0"], ["quantity-step", "-0,5"], ["quantity-step", "1000001"]]) {
+    const before = app.$(id).value;
+    app.$(id).value = bad;
+    await app.$("entry-form").emit("submit");
+    assert.equal(app.api.state.entries.length, habits.length, id + ": " + bad);
+    assert.equal(app.$(id).value, bad);
+    assert(app.$("form-error").textContent);
+    app.$(id).value = before;
+  }
+  await app.$("entry-form").emit("submit");
+  const water = JSON.parse(app.storage.get(storageKey)).entries.at(-1);
+  assert.deepEqual(water.quantityGoal, { target: 1.5, unit: "литра", step: .25 });
+  assert.deepEqual(JSON.parse(app.storage.get(storageKey)).days[yesterday], oldDay);
+  assert(app.$("entry-list").textContent.includes("Цель: 1,5 литра · Шаг: 0,25"));
+  assert(app.api.validState(app.api.state));
+  app.api.changeDayEntry(water.id, "completed");
+  assert(!app.api.state.days[today].completed.includes(water.id), "No manual completion for a quantity record");
+  const reloaded = boot(app.storage.get(storageKey));
+  const editWater = async () => reloaded.$("entry-list").querySelectorAll("button")
+    .find(button => button.getAttribute("aria-label") === "Изменить: Вода").emit("click");
+  await editWater();
+  assert.equal(reloaded.$("entry-tracking").disabled, true);
+  assert.equal(reloaded.$("entry-type").disabled, true);
+  assert.equal(reloaded.$("quantity-target").value, "1,5");
+  assert.equal(reloaded.$("quantity-step").value, "0,25");
+  reloaded.$("quantity-target").value = "2.5";
+  reloaded.$("quantity-step").value = "0,5";
+  await reloaded.$("cancel-edit").emit("click");
+  assert.equal(reloaded.api.state.entries.at(-1).quantityGoal.target, 1.5);
+  await editWater();
+  reloaded.$("quantity-target").value = "2.5";
+  reloaded.$("quantity-step").value = "0,5";
+  await reloaded.$("entry-form").emit("submit");
+  assert.equal(reloaded.api.state.entries.at(-1).quantityGoal.target, 2.5);
+  assert.equal(reloaded.api.state.entries.at(-1).quantityGoal.step, .5);
+  await reloaded.document.querySelectorAll("[data-add-task]")[0].emit("click");
+  assert.equal(reloaded.$("tracking-field").hidden, true);
+  assert.equal(reloaded.$("quantity-target").disabled, true);
+  await reloaded.$("close-entry").emit("click");
+  await reloaded.document.querySelectorAll("[data-add]")[0].emit("click");
+  assert.equal(reloaded.$("entry-type").disabled, false);
+  assert.equal(reloaded.$("entry-tracking").value, "checkbox");
+  assert.equal(reloaded.$("quantity-step").value, "1");
+
+  const fixture = { categories: [], entries: [water], days: {
+    [yesterday]: { entries: [water], completed: [water.id], quantities: { [water.id]: 1.75 }, priorities: [], notes: "История" }
+  } };
+  assert(app.api.validState(fixture));
+  const noStep = structuredClone(fixture);
+  delete noStep.entries[0].quantityGoal.step;
+  assert(app.api.validState(noStep));
+  const variants = [
+    value => { value.entries[0].quantityGoal = null; },
+    value => { value.entries[0].quantityGoal.target = 0; },
+    value => { value.entries[0].quantityGoal.target = "1.5"; },
+    value => { value.entries[0].quantityGoal.step = -.25; },
+    value => { value.entries[0].quantityGoal.unit = " "; },
+    value => { value.entries[0].type = "task"; },
+    value => { value.days[yesterday].quantities[water.id] = -1; },
+    value => { value.days[yesterday].quantities[water.id] = Infinity; },
+    value => { value.days[yesterday].quantities.unknown = 1; },
+    value => { value.days[yesterday].completed = []; },
+    value => { delete value.days[yesterday].quantities; },
+    value => { value.days[yesterday].quantities = []; }
+  ];
+  for (const mutate of variants) {
+    const bad = structuredClone(fixture);
+    mutate(bad);
+    assert.equal(app.api.validState(bad), false);
+    const before = [...app.storage];
+    assert.throws(() => app.api.stageImport({ entries: JSON.stringify(bad), appearance: null }));
+    assert.deepEqual([...app.storage], before, "Invalid import must not write storage");
+  }
+  const sourceApp = boot(fixture);
+  await sourceApp.$("export-backup").emit("click");
+  const json = await sourceApp.downloads.blob.text();
+  const target = boot(saved);
+  target.$("import-backup").files = [{ size: json.length, text: async () => json }];
+  await target.$("import-backup").emit("change");
+  await target.$("confirm-import").emit("click");
+  const imported = boot(target.storage.get(storageKey));
+  assert.equal(imported.api.state.entries[0].quantityGoal.step, .25);
+  assert.equal(imported.api.state.days[yesterday].quantities[water.id], 1.75);
+  assert.deepEqual(JSON.parse(imported.storage.get(storageKey)).days[yesterday], fixture.days[yesterday]);
+  await imported.$("export-backup").emit("click");
+  assert.equal(imported.$("backup-error").hidden, true);
+
+  const denied = boot(saved, undefined, { write: storageKey });
+  await denied.document.querySelectorAll("[data-add]")[0].emit("click");
+  denied.$("entry-name").value = "Не потерять";
+  denied.$("entry-tracking").value = "quantity";
+  await denied.$("entry-tracking").emit("change");
+  denied.$("quantity-target").value = "1,5";
+  denied.$("quantity-unit").value = "литра";
+  denied.$("quantity-step").value = "0,25";
+  await denied.$("entry-form").emit("submit");
+  assert.equal(denied.api.state.entries.length, habits.length);
+  assert.equal(denied.$("quantity-target").value, "1,5");
+  assert.equal(denied.$("entry-dialog").open, true);
+  console.log("PASS: quantity configuration/decimals/steps/edit/cancel/reload, legacy data, goal/history validation, backup round-trip and invalid import isolation, storage failure.");
+}
+
+(async()=>{ await checkRefinements(); await checkFinal(); await checkQuantityConfiguration(); })().catch(error => { console.error(error); process.exitCode = 1; });

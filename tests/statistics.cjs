@@ -107,6 +107,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
       await evaluate(`document.querySelector('[data-add]').click()`);
       await setField('entry-name', `Привычка ${i}`);
       await click('save-entry');
+      assert.equal((await readState()).entries.length, i, 'Created habit ' + i + ': ' + await text('form-error'));
     }
     await evaluate(`document.querySelectorAll('#today-list input[type=checkbox]')[0].click()`);
     await evaluate(`document.querySelectorAll('#today-list input[type=checkbox]')[1].click()`);
@@ -124,6 +125,59 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     await send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
     assert.match(await text('statistics-today'), /20%/);
+
+    // Quantity step 1: actual form, decimal configuration, mobile layout and reload.
+    const beforeQuantity = await readState();
+    await evaluate(`document.querySelector('[data-add]').click()`);
+    await setField('entry-name', 'Вода');
+    await setField('entry-tracking', 'quantity');
+    await evaluate(`document.getElementById('entry-tracking').dispatchEvent(new Event('change'))`);
+    await setField('quantity-target', '1,5');
+    await setField('quantity-unit', ' литра ');
+    await setField('quantity-step', '0.25');
+    await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
+    for (const theme of ['light', 'dark']) {
+      await setField('theme-select', theme);
+      await evaluate(`document.getElementById('theme-select').dispatchEvent(new Event('change'))`);
+      assert(await evaluate(`(() => {
+        const dialog = document.getElementById('entry-dialog');
+        const rect = dialog.getBoundingClientRect();
+        return rect.left >= 0 && rect.right <= innerWidth && dialog.scrollWidth <= dialog.clientWidth &&
+          ['entry-tracking', 'quantity-target', 'quantity-unit', 'quantity-step'].every(id => {
+            const r = document.getElementById(id).getBoundingClientRect();
+            return r.width >= 44 && r.height >= 44 && r.left >= rect.left && r.right <= rect.right;
+          });
+      })()`), 'Quantity configuration fits 375 px in ' + theme);
+    }
+    await setField('quantity-target', '0');
+    await click('save-entry');
+    assert.equal((await readState()).entries.length, 5);
+    assert(await text('form-error'));
+    await setField('quantity-target', '1,5');
+    await click('save-entry');
+    let water = (await readState()).entries.at(-1);
+    assert.deepEqual(water.quantityGoal, { target: 1.5, unit: 'литра', step: .25 });
+    await reload();
+    assert.deepEqual((await readState()).entries.at(-1).quantityGoal, water.quantityGoal);
+    await evaluate(`document.getElementById('records').open = true;
+      [...document.querySelectorAll('#entry-list button')].find(button => button.getAttribute('aria-label') === 'Изменить: Вода').click()`);
+    assert.equal(await evaluate(`document.getElementById('entry-tracking').disabled && document.getElementById('entry-type').disabled`), true);
+    assert.equal(await evaluate(`document.getElementById('quantity-step').value`), '0,25');
+    await setField('quantity-target', '2.5');
+    await click('cancel-edit');
+    assert.equal((await readState()).entries.at(-1).quantityGoal.target, 1.5);
+    await evaluate(`document.querySelector('[data-add]').click()`);
+    await setField('entry-name', 'Ходьба');
+    await setField('entry-tracking', 'quantity');
+    await evaluate(`document.getElementById('entry-tracking').dispatchEvent(new Event('change'))`);
+    await setField('quantity-target', '5000');
+    await setField('quantity-unit', 'шагов');
+    await setField('quantity-step', '500');
+    await click('save-entry');
+    assert.deepEqual((await readState()).entries.at(-1).quantityGoal, { target: 5000, unit: 'шагов', step: 500 });
+    await seed(beforeQuantity);
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    console.log('PASS: quantity configuration in browser, decimals/step/reload/cancel/validation, light and dark form at 375 px');
 
     // Editing or deleting a live record never changes an earlier snapshot.
     const original = await readState();
