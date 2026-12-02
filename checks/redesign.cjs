@@ -684,8 +684,10 @@ async function checkQuantityConfiguration() {
   assert.equal(reloaded.$("entry-tracking").value, "checkbox");
   assert.equal(reloaded.$("quantity-step").value, "1");
 
-  const fixture = { categories: [], entries: [water], days: {
-    [yesterday]: { entries: [water], completed: [water.id], quantities: { [water.id]: 1.75 }, priorities: [], notes: "История" }
+  const fixture = { ...structuredClone(saved), entries: [water, ...habits], days: {
+    ...structuredClone(saved.days),
+    [yesterday]: { ...structuredClone(oldDay), entries: [water, ...habits],
+      completed: [water.id, ...oldDay.completed], quantities: { [water.id]: 1.75 } }
   } };
   assert(app.api.validState(fixture));
   const noStep = structuredClone(fixture);
@@ -696,6 +698,9 @@ async function checkQuantityConfiguration() {
     value => { value.entries[0].quantityGoal.target = 0; },
     value => { value.entries[0].quantityGoal.target = "1.5"; },
     value => { value.entries[0].quantityGoal.step = -.25; },
+    value => { value.entries[0].quantityGoal.step = 0; },
+    value => { value.days[yesterday].entries[0].quantityGoal.target = 0; },
+    value => { value.days[yesterday].entries[0].quantityGoal.step = 0; },
     value => { value.entries[0].quantityGoal.unit = " "; },
     value => { value.entries[0].type = "task"; },
     value => { value.days[yesterday].quantities[water.id] = -1; },
@@ -712,20 +717,39 @@ async function checkQuantityConfiguration() {
     const before = [...app.storage];
     assert.throws(() => app.api.stageImport({ entries: JSON.stringify(bad), appearance: null }));
     assert.deepEqual([...app.storage], before, "Invalid import must not write storage");
+    const invalidJSON = JSON.stringify({ format: "my-day-backup", version: 1,
+      exportedAt: new Date().toISOString(), data: { entries: bad, appearance: null } });
+    app.$("import-backup").files = [{ size: Buffer.byteLength(invalidJSON, "utf8"), text: async () => invalidJSON }];
+    await app.$("import-backup").emit("change");
+    assert.equal(app.$("backup-error").hidden, false);
+    assert.equal(Boolean(app.$("import-dialog").open), false);
+    assert.deepEqual([...app.storage], before, "Invalid JSON file must not write storage");
   }
-  const sourceApp = boot(fixture);
+  const settings = { version: 2, name: "Смешанная история", theme: "dark", moods: { [yesterday]: 3 } };
+  const sourceApp = boot(fixture, settings);
   await sourceApp.$("export-backup").emit("click");
   const json = await sourceApp.downloads.blob.text();
   const target = boot(saved);
+  const beforeImport = [...target.storage];
   target.$("import-backup").files = [{ size: json.length, text: async () => json }];
   await target.$("import-backup").emit("change");
+  await target.$("cancel-import").emit("click");
+  assert.deepEqual([...target.storage], beforeImport, "Cancel quantity import preserves all data");
+  await target.$("import-backup").emit("change");
   await target.$("confirm-import").emit("click");
-  const imported = boot(target.storage.get(storageKey));
+  const imported = boot(undefined, undefined, { seedStorage: Object.fromEntries(target.storage) });
   assert.equal(imported.api.state.entries[0].quantityGoal.step, .25);
   assert.equal(imported.api.state.days[yesterday].quantities[water.id], 1.75);
   assert.deepEqual(JSON.parse(imported.storage.get(storageKey)).days[yesterday], fixture.days[yesterday]);
+  assert.deepEqual(JSON.parse(imported.storage.get(storageKey)).reflections, saved.reflections);
+  assert.deepEqual(JSON.parse(imported.storage.get(appearanceKey)), JSON.parse(sourceApp.storage.get(appearanceKey)));
   await imported.$("export-backup").emit("click");
   assert.equal(imported.$("backup-error").hidden, true);
+  await imported.$("restore-backup").emit("click");
+  await imported.$("confirm-import").emit("click");
+  const restored = boot(undefined, undefined, { seedStorage: Object.fromEntries(imported.storage) });
+  assert.equal(restored.storage.get(storageKey), new Map(beforeImport).get(storageKey));
+  assert.equal(restored.storage.get(appearanceKey), new Map(beforeImport).get(appearanceKey));
 
   const denied = boot(saved, undefined, { write: storageKey });
   await denied.document.querySelectorAll("[data-add]")[0].emit("click");
@@ -814,6 +838,24 @@ async function checkDailyQuantity() {
       assert.equal(test.api.state.days[today].quantities.reading, .3);
       assert(test.api.state.days[today].completed.includes("reading"));
     }
+  }
+  // Specification examples: configured buttons, completion reversal and a text alternative to color.
+  for (const [target, step, count, partialPercent] of [[8, 1, 1, 13], [1.5, .25, 3, 50],
+    [5000, 500, 5, 50], [30, 5, 3, 50]]) {
+    const unit = "длиннаяединица".repeat(12);
+    const record = { ...reading, quantityGoal: { target, step, unit } };
+    const test = boot({ categories: [], entries: [record] });
+    const control = () => test.$("today-list").querySelector(".quantity-control");
+    const button = action => control().querySelector(`[data-quantity-action="${action}"]`).emit("click");
+    for (let i = 0; i < count; i++) await button("plus");
+    assert.equal(control().querySelector("progress").value, partialPercent);
+    assert(control().textContent.includes("В процессе"));
+    assert(control().querySelector("progress").getAttribute("aria-valuetext").includes(unit));
+    for (let i = count; i < target / step; i++) await button("plus");
+    assert(test.api.state.days[today].completed.includes(record.id));
+    assert(control().textContent.includes("Выполнено"));
+    await button("minus");
+    assert(!test.api.state.days[today].completed.includes(record.id));
   }
   console.log("PASS: daily quantities, decimal buttons, limits, automatic completion/metrics/plant/streak, validation, reload and retry after storage failure.");
 }
