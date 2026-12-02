@@ -654,5 +654,7 @@ footer { padding-top: 12px; margin-top: 16px; }
 .quantity-buttons button { min-width: 44px; min-height: 44px; padding: 6px 10px; }
 .quantity-control p { margin: 0; overflow-wrap: anywhere; }
 .quantity-progress { width: 100%; height: 12px; accent-color: var(--green, #66865c); }
+.quantity-recovery { display: grid; gap: 10px; margin-top: 12px; }
+.quantity-recovery input { width: 100%; min-width: 44px; min-height: 44px; }
 #today-list .entry:has(.quantity-control) .today-content { grid-column: 2 / -1; }
 #today-list .entry:has(.quantity-control) .today-controls { display: none; }

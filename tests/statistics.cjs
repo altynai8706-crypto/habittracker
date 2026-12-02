@@ -232,6 +232,29 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
       })()`), 'Daily quantity controls fit 375 px in ' + theme);
     }
     console.log('PASS: daily quantity input/Enter/buttons/completion/reload/storage retry and 44 px controls at 375 px in both themes');
+    const quantityHistory = (await readState()).days['2026-11-26'];
+    await setQuantity('1,25');
+    await evaluate(`window.testNow = '2026-11-27T00:00:01+05:00';
+      document.querySelector(${JSON.stringify(quantitySelector)}).requestSubmit();`);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(quantityInput)}).value`), '0');
+    assert.deepEqual((await readState()).days['2026-11-26'], quantityHistory);
+    assert.equal(await evaluate(`document.querySelector('#quantity-recovery input').value`), '1,25');
+    assert.match(await text('quantity-recovery'), /2026-11-26/);
+    assert(await evaluate(`Array.from(document.querySelectorAll('#habit-calendar td')).some(cell =>
+      cell.title.includes('1,5 из 1,5 литра') && cell.getAttribute('aria-label') === cell.title)`));
+    for (const theme of ['light', 'dark']) {
+      await setField('theme-select', theme);
+      await evaluate(`document.getElementById('theme-select').dispatchEvent(new Event('change'))`);
+      assert(await evaluate(`(() => {
+        const field = document.querySelector('#quantity-recovery input');
+        const rect = field.getBoundingClientRect();
+        return field.readOnly && rect.width >= 44 && rect.height >= 44 && rect.left >= 0 &&
+          rect.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
+      })()`), 'Dated quantity recovery fits 375 px in ' + theme);
+    }
+    await evaluate(`window.testNow = '2026-11-26T12:00:00+05:00'; window.dispatchEvent(new Event('focus'));`);
+    assert.equal(await waterAmount(), 1.5);
+    console.log('PASS: browser date guard, dated copyable draft, historical quantity tooltip/accessible label, saved-date return and recovery layout in both themes');
     await seed(beforeQuantity);
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     console.log('PASS: quantity configuration in browser, decimals/step/reload/cancel/validation, light and dark form at 375 px');

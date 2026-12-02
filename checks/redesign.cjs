@@ -818,4 +818,84 @@ async function checkDailyQuantity() {
   console.log("PASS: daily quantities, decimal buttons, limits, automatic completion/metrics/plant/streak, validation, reload and retry after storage failure.");
 }
 
-(async()=>{ await checkRefinements(); await checkFinal(); await checkQuantityConfiguration(); await checkDailyQuantity(); })().catch(error => { console.error(error); process.exitCode = 1; });
+async function checkQuantityHistory() {
+  const start = "2026-12-31", next = "2027-01-01";
+  const reading = { ...habits[0], id: "reading", name: "Чтение", quantityGoal: { target: 20, step: 5, unit: "минут" } };
+  const water = { ...reading, id: "water", quantityGoal: { target: 1.5, step: .25, unit: "литра" } };
+  const clock = { now: new Date(start + "T23:59:00").getTime() };
+  const app = boot({ categories: [], entries: [reading, water] }, undefined, clock);
+  const row = id => app.$("today-list").querySelectorAll(".quantity-control").find(node => node.dataset.entryId === id);
+  const enter = async (id, value) => {
+    row(id).querySelector("input").value = value;
+    await row(id).querySelector("input").emit("input");
+    await row(id).emit("submit");
+  };
+  await enter("reading", "25");
+  await enter("water", "1,75");
+  const old = JSON.parse(app.storage.get(storageKey)).days[start];
+  const stale = row("reading");
+  stale.querySelector("input").value = "17,5";
+  await stale.querySelector("input").emit("input");
+  clock.now = new Date(next + "T00:01:00").getTime();
+  await stale.emit("submit");
+  assert.equal(row("reading").querySelector("input").value, "0");
+  assert.equal(row("water").querySelector("input").value, "0");
+  assert.equal(app.$("quantity-recovery").hidden, false);
+  assert(app.$("quantity-recovery").textContent.includes(start));
+  assert.equal(app.$("quantity-recovery").querySelector("input").value, "17,5");
+  assert.equal(app.$("quantity-recovery").querySelector("input").readOnly, true);
+  assert.deepEqual(JSON.parse(app.storage.get(storageKey)).days[start], old);
+  assert.deepEqual([...app.api.state.days[next].completed], []);
+  const descriptions = () => app.$("habit-calendar").querySelectorAll("td").map(cell => cell.getAttribute("aria-label"));
+  assert(descriptions().some(text => text.includes("25 из 20 минут")));
+  assert(descriptions().some(text => text.includes("1,75 из 1,5 литра")));
+  assert(descriptions().some(text => text.includes("0 из 20 минут")));
+  assert(app.$("month-grid").querySelectorAll("span").some(cell => cell.dataset.date === next && cell.dataset.productivity === "zero"));
+  // Returning to a saved local date restores its saved result, never the draft.
+  clock.now = new Date(start + "T23:59:30").getTime();
+  await app.window.emit("focus");
+  assert.equal(app.api.state.days[start].quantities.reading, 25);
+  clock.now = new Date(next + "T08:00:00").getTime();
+  await app.window.emit("pageshow");
+  await enter("reading", "20");
+  await app.$("entry-list").querySelectorAll("button").find(button => button.getAttribute("aria-label") === "Изменить: Чтение").emit("click");
+  app.$("quantity-target").value = "30";
+  app.$("quantity-step").value = "10";
+  app.$("quantity-unit").value = "страниц";
+  await app.$("entry-form").emit("submit");
+  assert.equal(app.api.state.days[next].quantities.reading, 20);
+  assert(!app.api.state.days[next].completed.includes("reading"));
+  await row("reading").querySelector('[data-quantity-action="plus"]').emit("click");
+  assert.equal(app.api.state.days[next].quantities.reading, 30);
+  assert(app.api.state.days[next].completed.includes("reading"));
+  assert.equal(app.api.state.days[next].quantities?.water ?? 0, 0, "Same names keep separate results by ID");
+  assert.deepEqual(JSON.parse(app.storage.get(storageKey)).days[start], old);
+  const removedControl = row("reading");
+  await app.$("entry-list").querySelectorAll("button").find(button => button.getAttribute("aria-label") === "Удалить: Чтение").emit("click");
+  await app.$("confirm-delete").emit("click");
+  await removedControl.querySelector('[data-quantity-action="plus"]').emit("click");
+  assert(!app.api.state.days[next].entries.some(entry => entry.id === "reading"));
+  assert.deepEqual(JSON.parse(app.storage.get(storageKey)).days[start], old);
+  assert(descriptions().some(text => text.includes("25 из 20 минут")));
+  assert.equal(app.api.progressFor(start).percent, 100);
+  assert.equal(app.api.progressFor("2026-12-30").status, "unknown");
+  assert.equal(app.api.state.days["2026-12-30"], undefined);
+  assert(app.api.validState(app.api.state));
+  const restored = boot(app.storage.get(storageKey), undefined, clock);
+  assert.equal(restored.api.state.days[start].quantities.water, 1.75);
+  assert.deepEqual(JSON.parse(restored.storage.get(storageKey)).days[start], old);
+
+  // A clock jump discovered by typing also preserves the original date and text.
+  const sleep = boot({ categories: [], entries: [water] }, undefined, { now: new Date(start + "T23:59:00").getTime() });
+  const field = sleep.$("today-list").querySelector("input");
+  sleep.failure.now = new Date("2027-01-04T09:00:00").getTime();
+  field.value = "1,25";
+  await field.emit("input");
+  assert.equal(sleep.$("quantity-recovery").querySelector("input").value, "1,25");
+  assert(sleep.$("quantity-recovery").textContent.includes(start));
+  assert.equal(sleep.api.state.days["2027-01-02"], undefined);
+  assert.equal(sleep.api.state.days["2027-01-04"].quantities?.water ?? 0, 0);
+  console.log("PASS: quantitative history, tracker descriptions, year/week rollover, wake/clock return, dated draft recovery, goal/step/unit edits, deletion, same names and unknown days.");
+}
+
+(async()=>{ await checkRefinements(); await checkFinal(); await checkQuantityConfiguration(); await checkDailyQuantity(); await checkQuantityHistory(); })().catch(error => { console.error(error); process.exitCode = 1; });

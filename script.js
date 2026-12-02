@@ -584,16 +584,17 @@
     input.type = "text";
     input.setAttribute("inputmode", "decimal");
     input.setAttribute("aria-label", `Количество: ${entry.name}, ${goal.unit}`);
-    input.value = quantityDrafts.get(key) ?? formatQuantity(amount);
+    input.value = quantityDrafts.get(key)?.value ?? formatQuantity(amount);
     input.disabled = loadFailed;
-    input.addEventListener("input", () => quantityDrafts.set(key, input.value));
+    const keepDraft = () => quantityDrafts.set(key, { value: input.value, date: dateKey, name: entry.name, unit: goal.unit });
+    input.addEventListener("input", () => { keepDraft(); ensureDay(); });
     label.append(input);
     const buttons = element("div", "quantity-buttons");
     const error = element("p", "error");
     error.setAttribute("role", "alert");
     error.hidden = true;
     const apply = (direction, focusAction) => {
-      quantityDrafts.set(key, input.value);
+      keepDraft();
       if (ensureDay() || dateKey !== activeDate || loadFailed) return;
       const current = scheduledEntries(state.entries, activeDate).find(item => item.id === entry.id && item.quantityGoal);
       if (!current) return;
@@ -641,6 +642,25 @@
       element("p", "quantity-result", `${formatQuantity(amount)} из ${formatQuantity(goal.target)} · ${percent}%`), progress,
       element("p", "hint", amount >= goal.target ? "Выполнено" : amount > 0 ? "В процессе" : "Ожидает"), error);
     return box;
+  }
+
+  function renderQuantityRecovery() {
+    const recovery = $("quantity-recovery");
+    recovery.replaceChildren();
+    const earlier = [...quantityDrafts.values()].filter(draft => draft.date !== activeDate);
+    recovery.hidden = earlier.length === 0;
+    if (!earlier.length) return;
+    recovery.append(element("p", "hint", "Дата изменилась. Эти количества не сохранены и не перенесены на сегодня. Скопируйте нужное число и введите его в сегодняшний план."));
+    for (const draft of earlier) {
+      const label = element("label", "quantity-label", `${draft.name} · ${draft.date} · ${draft.unit}`);
+      const input = element("input");
+      input.type = "text";
+      input.value = draft.value;
+      input.readOnly = true;
+      input.setAttribute("aria-label", `Несохранённое количество: ${draft.name}, ${draft.date}, ${draft.unit}`);
+      label.append(input);
+      recovery.append(label);
+    }
   }
 
   function message(id, text = "") {
@@ -829,13 +849,16 @@
       for (const key of dates) {
         const day = dayState(key);
         const entries = key === activeDate ? scheduledEntries(state.entries, key) : scheduledEntries(day.entries, key);
-        const planned = entries.some(entry => entry.id === id && entry.type === "habit");
+        const plannedEntry = entries.find(entry => entry.id === id && entry.type === "habit");
+        const planned = Boolean(plannedEntry);
         const status = key !== activeDate && !state.days?.[key] ? "unknown" :
           !planned ? "off" : day.completed.includes(id) ? "done" : "missed";
         const [symbol, label] = { unknown: ["?", "Нет данных"], off: ["—", "Не запланировано"],
           done: ["✓", "Выполнено"], missed: ["○", "Не отмечено"] }[status];
         const cell = element("td", `habit-${status}`, symbol);
-        const description = `${habit.name}, ${formatDate(key)}: ${label}`;
+        const goal = plannedEntry?.quantityGoal;
+        const quantity = goal ? ` · ${formatQuantity(day.quantities?.[id] ?? 0)} из ${formatQuantity(goal.target)} ${goal.unit}` : "";
+        const description = `${habit.name}, ${formatDate(key)}: ${label}${quantity}`;
         cell.setAttribute("aria-label", description);
         cell.title = description;
         row.append(cell);
@@ -998,6 +1021,7 @@
     ordered.filter(matchesSearch).forEach(entry => {
       $(entry.type === "habit" ? "today-list" : "task-list").append(renderTodayEntry(entry, day));
     });
+    renderQuantityRecovery();
     if (loadNotes) notes.value = noteDrafts.has(activeDate) ? noteDrafts.get(activeDate) : day.notes;
     notes.readOnly = loadFailed;
     renderNoteStatus();
