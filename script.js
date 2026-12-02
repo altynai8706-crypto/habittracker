@@ -49,8 +49,29 @@
   let draftPhoto = "";
   let photoRequest = 0;
   let photoLoading = false;
+  const storageSnapshots = new Map();
+  let storageConflict = false;
+  const conflictMessage = "Данные изменены в другой вкладке. Изменения в этой вкладке не сохранены. Скопируйте введённый текст, обновите страницу (F5) и повторите действие.";
+
+  function storageIsCurrent() {
+    // Check at the write boundary too: storage/focus events may arrive after a click.
+    if (localStorage.getItem("my-day.backup.pending.v1") !== null ||
+      [...storageSnapshots].some(([key, raw]) => localStorage.getItem(key) !== raw)) storageConflict = true;
+    if (storageConflict) {
+      for (const id of ["storage-error", "form-storage-error", "profile-error"]) message(id, conflictMessage);
+      return false;
+    }
+    return true;
+  }
+
+  function checkOtherTabs() {
+    try { storageIsCurrent(); }
+    catch { message("storage-error", "Не удалось проверить сохранённые данные. Проверьте доступ к хранилищу и обновите страницу."); }
+  }
+
   try {
     const raw = localStorage.getItem(APPEARANCE_KEY);
+    storageSnapshots.set(APPEARANCE_KEY, raw);
     if (raw !== null) {
       const parsed = JSON.parse(raw);
       const record = value => value && typeof value === "object" && !Array.isArray(value);
@@ -105,7 +126,7 @@
   function prepareBackup() {
     ensureDay();
     if (loadFailed || appearanceFailed || backupStore.recoveryError) throw Error("Сначала восстановите доступ к сохранённым данным. Замена и экспорт пока недоступны.");
-    if (!persist(state)) throw Error("Не удалось сохранить текущие изменения. Сохраните или скопируйте заметки и повторите попытку.");
+    if (!persist(state)) throw Error(storageConflict ? conflictMessage : "Не удалось сохранить текущие изменения. Сохраните или скопируйте заметки и повторите попытку.");
     return backupStore.snapshot();
   }
 
@@ -284,7 +305,10 @@
   function saveAppearance(next) {
     if (appearanceFailed) return false;
     try {
-      localStorage.setItem(APPEARANCE_KEY, JSON.stringify(next));
+      if (!storageIsCurrent()) return false;
+      const raw = JSON.stringify(next);
+      localStorage.setItem(APPEARANCE_KEY, raw);
+      storageSnapshots.set(APPEARANCE_KEY, raw);
       appearance = next;
       message("appearance-error");
       message("profile-error");
@@ -960,6 +984,7 @@
 
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
+    storageSnapshots.set(STORAGE_KEY, saved);
     if (saved !== null) {
       const parsed = JSON.parse(saved);
       if (!validState(parsed)) throw new Error("Invalid saved data");
@@ -973,8 +998,11 @@
   function persist(next) {
     if (loadFailed) return false;
     try {
+      if (!storageIsCurrent()) { renderNoteStatus(); renderReflectionStatus(); return false; }
       const saved = withToday(next);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+      const raw = JSON.stringify(saved);
+      localStorage.setItem(STORAGE_KEY, raw);
+      storageSnapshots.set(STORAGE_KEY, raw);
       state = saved;
       noteDrafts.clear();
       reflectionDrafts.clear();
@@ -1089,9 +1117,12 @@
     persist(state);
   });
   $("retry-notes").addEventListener("click", () => { ensureDay(); persist(state); renderToday(true); });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) { ensureDay(); scheduleDayCheck(); } });
-  window.addEventListener("focus", () => { ensureDay(); scheduleDayCheck(); });
-  window.addEventListener("pageshow", () => { ensureDay(); scheduleDayCheck(); });
+  window.addEventListener("storage", event => {
+    if (event.storageArea === localStorage && (event.key === null || storageSnapshots.has(event.key) || event.key === "my-day.backup.pending.v1")) checkOtherTabs();
+  });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { checkOtherTabs(); ensureDay(); scheduleDayCheck(); } });
+  window.addEventListener("focus", () => { checkOtherTabs(); ensureDay(); scheduleDayCheck(); });
+  window.addEventListener("pageshow", () => { checkOtherTabs(); ensureDay(); scheduleDayCheck(); });
   // Also catches a device clock/time zone change while the page is visible.
   setInterval(ensureDay, 30000);
 

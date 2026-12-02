@@ -114,7 +114,7 @@ const storageKey = "my-day.entries.v1";
 const appearanceKey = "my-day.appearance.v2";
 function boot(saved, extra, failure = {}) {
   const document = makeDOM();
-  const storage = new Map();
+  const storage = failure.sharedStorage || new Map();
   for (const [key,value] of Object.entries(failure.seedStorage || {})) storage.set(key,value);
   if (saved !== undefined) storage.set(storageKey, typeof saved === "string" ? saved : JSON.stringify(saved));
   if (extra !== undefined) storage.set(appearanceKey, typeof extra === "string" ? extra : JSON.stringify(extra));
@@ -160,7 +160,7 @@ function boot(saved, extra, failure = {}) {
   vm.runInContext(fs.readFileSync(path.join(root,"backup.js"),"utf8"),context);
   const instrumented = source.replace(/\}\)\(\);\s*$/, 'globalThis.api = { localDate, shiftDate, weekStart, progressFor, scheduledEntries, renderToday, renderDashboard, changeDayEntry, saveAppearance, withToday, validState, selectWeek, ensureDay, validPhoto, photoFileError, normalizePhoto, categoryStyle, validAppearance, prepareBackup, stageImport, moodDates, graphValue, get state() { return state; }, get appearance() { return appearance; } };})();');
   vm.runInContext(instrumented, context);
-  return { api: context.api, document, storage, failure, media, motion, window, location, downloads, canvasChecks, $: id => document.getElementById(id) };
+  return { api: context.api, document, storage, localStorage, failure, media, motion, window, location, downloads, canvasChecks, $: id => document.getElementById(id) };
 }
 
 const empty = boot();
@@ -940,4 +940,110 @@ async function checkQuantityHistory() {
   console.log("PASS: quantitative history, tracker descriptions, year/week rollover, wake/clock return, dated draft recovery, goal/step/unit edits, deletion, same names and unknown days.");
 }
 
-(async()=>{ await checkRefinements(); await checkFinal(); await checkQuantityConfiguration(); await checkDailyQuantity(); await checkQuantityHistory(); })().catch(error => { console.error(error); process.exitCode = 1; });
+async function checkMultipleTabs() {
+  // Separate DOMs and JS contexts, same localStorage. Deliberately omit event
+  // delivery first: a second click can precede the queued storage event.
+  const sharedStorage = new Map();
+  const open = () => boot(undefined, undefined, { sharedStorage });
+  const first = boot(saved, undefined, { sharedStorage });
+  const second = open();
+  const read = () => JSON.parse(sharedStorage.get(storageKey));
+  const warning = tab => assert.match(tab.$("storage-error").textContent, /другой вкладке/);
+  first.api.changeDayEntry("h0", "completed");
+  const confirmed = sharedStorage.get(storageKey);
+  second.api.changeDayEntry("h1", "completed");
+  warning(second);
+  assert.equal(sharedStorage.get(storageKey), confirmed, "Stale checkbox cannot erase the first mark");
+  const refreshed = open();
+  refreshed.api.changeDayEntry("h1", "completed");
+  assert.deepEqual(read().days[today].completed, ["h0", "h1"]);
+  assert.equal(open().$("ring-percent").textContent, "40%");
+  const uncheck = open();
+  uncheck.api.changeDayEntry("h1", "completed");
+  assert.equal(open().$("ring-percent").textContent, "20%");
+
+  const add = async (tab, label) => {
+    await tab.document.querySelector("[data-add]").emit("click");
+    tab.$("entry-name").value = label;
+    await tab.$("entry-form").emit("submit");
+  };
+  const a = open(), b = open();
+  await add(a, "Запись А");
+  const afterAdd = sharedStorage.get(storageKey);
+  await add(b, "Запись Б");
+  warning(b);
+  assert.equal(sharedStorage.get(storageKey), afterAdd);
+  assert.equal(b.$("entry-name").value, "Запись Б", "Unsaved form stays available for copying");
+  assert.equal(b.$("entry-dialog").open, true);
+  await add(open(), "Запись Б");
+  assert.deepEqual(read().entries.slice(-2).map(entry => entry.name), ["Запись А", "Запись Б"]);
+  assert.deepEqual(read().days[yesterday], saved.days[yesterday], "Past history is unchanged");
+
+  const notesTab = open(), writer = open();
+  writer.api.changeDayEntry("h2", "completed");
+  const beforeDraft = sharedStorage.get(storageKey);
+  notesTab.$("day-notes").value = "Черновик из устаревшей вкладки";
+  await notesTab.$("day-notes").emit("input");
+  warning(notesTab);
+  assert.equal(notesTab.$("day-notes").value, "Черновик из устаревшей вкладки");
+  assert.equal(notesTab.$("retry-notes").hidden, false);
+  await notesTab.$("retry-notes").emit("click");
+  assert.equal(sharedStorage.get(storageKey), beforeDraft);
+  assert.equal(notesTab.api.saveAppearance({ ...notesTab.api.appearance, theme: "dark" }), false,
+    "Main-data conflict also blocks stale settings");
+
+  const settingsA = open(), settingsB = open();
+  assert(settingsA.api.saveAppearance({ ...settingsA.api.appearance, name: "Новое имя" }));
+  const settings = sharedStorage.get(appearanceKey);
+  assert.equal(settingsB.api.saveAppearance({ ...settingsB.api.appearance, theme: "dark" }), false);
+  assert.equal(sharedStorage.get(appearanceKey), settings);
+  assert.equal(open().api.appearance.name, "Новое имя");
+  const beforeStaleMain = sharedStorage.get(storageKey);
+  settingsB.api.changeDayEntry("h3", "completed");
+  assert.equal(sharedStorage.get(storageKey), beforeStaleMain, "Settings conflict also blocks main writes");
+
+  const eventTab = open(), eventWriter = open();
+  eventWriter.api.changeDayEntry("h3", "completed");
+  await eventTab.window.emit("storage", { key: storageKey, storageArea: eventTab.localStorage });
+  warning(eventTab);
+  const focusTab = open();
+  open().api.changeDayEntry("h4", "completed");
+  await focusTab.window.emit("focus");
+  warning(focusTab);
+
+  const importer = open(), staleImport = open();
+  const replacement = {
+    entries: JSON.stringify({ categories: [], entries: [habits[0]] }),
+    appearance: JSON.stringify({ version: 2, name: "После импорта", theme: "light" })
+  };
+  importer.api.stageImport(replacement);
+  await importer.$("confirm-import").emit("click");
+  assert.equal(importer.location.reloaded, true);
+  const imported = [...sharedStorage];
+  staleImport.api.changeDayEntry("h0", "completed");
+  assert.equal(staleImport.api.saveAppearance({ ...staleImport.api.appearance, name: "Старое имя" }), false);
+  assert.deepEqual([...sharedStorage], imported, "Stale tab cannot undo an import");
+  const afterImport = open();
+  assert.equal(afterImport.api.state.entries.length, 1);
+  assert.equal(afterImport.api.appearance.name, "После импорта");
+  afterImport.api.changeDayEntry("h0", "completed");
+  assert.deepEqual(read().days[today].completed, ["h0"]);
+
+  const pending = open(), other = open();
+  pending.api.stageImport(replacement);
+  await add(other, "После открытия подтверждения");
+  const beforeConfirm = [...sharedStorage];
+  await pending.$("confirm-import").emit("click");
+  warning(pending);
+  assert.deepEqual([...sharedStorage], beforeConfirm, "Stale import confirmation changes no keys");
+  assert.equal(pending.location.reloaded, undefined);
+
+  const cleared = open();
+  sharedStorage.clear();
+  cleared.api.changeDayEntry("h0", "completed");
+  warning(cleared);
+  assert.equal(sharedStorage.size, 0, "A stale tab cannot resurrect cleared data");
+  console.log("PASS: two contexts/shared storage, delayed storage event, marks 40% → 20% and restart, additions/retry, history, draft retention, settings, focus/storage warnings, import/stale confirmation and cleared storage.");
+}
+
+(async()=>{ await checkRefinements(); await checkFinal(); await checkQuantityConfiguration(); await checkDailyQuantity(); await checkQuantityHistory(); await checkMultipleTabs(); })().catch(error => { console.error(error); process.exitCode = 1; });
