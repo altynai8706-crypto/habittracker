@@ -201,6 +201,42 @@ assert.equal(app.$("metric-started").textContent, "0");
 app.api.changeDayEntry(start.dataset.entryId, "completed");
 assert.equal(app.$("metric-started").textContent, "0");
 
+// Undo must also clear a started flag left behind by a failed settings write.
+for (const failSettings of [false, true]) {
+  for (const reloadBeforeUndo of [false, true]) {
+    let recovery = boot(saved);
+    recovery.$("today-list").querySelectorAll('[data-day-action="started"]')[0].emit("click");
+    recovery.$("today-list").querySelectorAll('[data-day-action="started"]')[1].emit("click");
+    if (failSettings) recovery.failure.write = appearanceKey;
+    recovery.api.changeDayEntry("h0", "completed");
+    assert.equal(recovery.$("metric-done").textContent, "1");
+    assert.equal(recovery.$("metric-started").textContent, "1");
+    assert.equal(JSON.parse(recovery.storage.get(appearanceKey)).started[today].includes("h0"), failSettings);
+    if (failSettings) assert.equal(recovery.$("appearance-error").hidden, false);
+    delete recovery.failure.write;
+    if (reloadBeforeUndo) recovery = boot(recovery.storage.get(storageKey), recovery.storage.get(appearanceKey));
+
+    // A failed main write must leave both completion and settings untouched.
+    const confirmed = [...recovery.storage];
+    recovery.failure.write = storageKey;
+    recovery.api.changeDayEntry("h0", "completed");
+    assert.deepEqual([...recovery.storage], confirmed);
+    assert.equal(recovery.$("metric-done").textContent, "1");
+    delete recovery.failure.write;
+
+    recovery.api.changeDayEntry("h0", "completed");
+    for (const result of [recovery, boot(recovery.storage.get(storageKey), recovery.storage.get(appearanceKey))]) {
+      assert.equal(result.$("metric-done").textContent, "0");
+      assert.equal(result.$("metric-started").textContent, "1", "Other started habit is preserved");
+      assert.equal(result.$("metric-waiting").textContent, "4");
+      assert.deepEqual(Array.from(result.api.appearance.started[today]), ["h1"]);
+      assert.deepEqual(JSON.parse(result.storage.get(storageKey)).days[yesterday], oldDay);
+      assert.deepEqual(JSON.parse(result.storage.get(storageKey)).reflections, saved.reflections);
+    }
+  }
+}
+console.log("PASS: undo returns to waiting after settings failure, normal path, restart before/after undo, failed main write, other started habits and history preserved.");
+
 // Tasks affect the ring, not the plant; priorities do not duplicate a task.
 const task = { ...habits[0], id: "t0", type: "task", name: "Задача" };
 const mixed = structuredClone(saved);

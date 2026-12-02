@@ -1072,7 +1072,8 @@
     const saved = persist({ ...state, days: { ...state.days, [activeDate]: updated } });
     if (saved) {
       message("day-message");
-      if (field === "completed" && !selected && (appearance.started[activeDate] || []).includes(id)) {
+      // Retry cleanup on undo if completing could not save the started flag.
+      if (field === "completed" && (appearance.started[activeDate] || []).includes(id)) {
         saveAppearance({ ...appearance, started: { ...appearance.started, [activeDate]: appearance.started[activeDate].filter(value => value !== id) } });
       }
     }
