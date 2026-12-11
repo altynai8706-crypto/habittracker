@@ -285,7 +285,7 @@
   function previewCategoryStyle() {
     const preview = $("category-preview");
     preview.replaceChildren();
-    const badge = element("span", "category-icon");
+    const badge = element("span", "category-icon size-8 inline-grid place-items-center bg-surface-variant text-primary rounded-full shrink-0 [&_.icon]:size-4! data-[color=sage]:bg-category-sage data-[color=sage]:text-on-category-sage data-[color=olive]:bg-category-olive data-[color=olive]:text-on-category-olive data-[color=jade]:bg-category-jade data-[color=jade]:text-on-category-jade data-[color=sand]:bg-category-sand data-[color=sand]:text-on-category-sand data-[color=rose]:bg-category-rose data-[color=rose]:text-on-category-rose data-[color=sky]:bg-category-sky data-[color=sky]:text-on-category-sky data-[color=lavender]:bg-category-lavender data-[color=lavender]:text-on-category-lavender data-[color=peach]:bg-category-peach data-[color=peach]:text-on-category-peach data-[color=mint]:bg-category-mint data-[color=mint]:text-on-category-mint data-[color=teal]:bg-category-teal data-[color=teal]:text-on-category-teal data-[color=clay]:bg-category-clay data-[color=clay]:text-on-category-clay data-[color=plum]:bg-category-plum data-[color=plum]:text-on-category-plum");
     badge.dataset.color = $("category-color").value;
     badge.append(svgIcon($("category-icon").value));
     preview.append(badge, element("span", "", category.value || "Категория"));
@@ -335,7 +335,7 @@
   }
 
   function categoryIcon(entry) {
-    const icon = element("span", "category-icon");
+    const icon = element("span", "category-icon size-8 inline-grid place-items-center bg-surface-variant text-primary rounded-full shrink-0 [&_.icon]:size-4! data-[color=sage]:bg-category-sage data-[color=sage]:text-on-category-sage data-[color=olive]:bg-category-olive data-[color=olive]:text-on-category-olive data-[color=jade]:bg-category-jade data-[color=jade]:text-on-category-jade data-[color=sand]:bg-category-sand data-[color=sand]:text-on-category-sand data-[color=rose]:bg-category-rose data-[color=rose]:text-on-category-rose data-[color=sky]:bg-category-sky data-[color=sky]:text-on-category-sky data-[color=lavender]:bg-category-lavender data-[color=lavender]:text-on-category-lavender data-[color=peach]:bg-category-peach data-[color=peach]:text-on-category-peach data-[color=mint]:bg-category-mint data-[color=mint]:text-on-category-mint data-[color=teal]:bg-category-teal data-[color=teal]:text-on-category-teal data-[color=clay]:bg-category-clay data-[color=clay]:text-on-category-clay data-[color=plum]:bg-category-plum data-[color=plum]:text-on-category-plum");
     const style = categoryStyle(entry.category);
     icon.dataset.color = style.color;
     icon.append(svgIcon(style.icon));
@@ -366,19 +366,19 @@
     });
     $("goal-list").replaceChildren();
     [...groups].slice(0, showAllGoals ? groups.size : 3).forEach(([category, group]) => {
-      const row = element("div", "goal-row");
+      const row = element("div", "goal-row grid grid-cols-[32px_minmax(0,1fr)] gap-2 mb-4");
       const content = element("div");
-      const track = element("div", "goal-track");
+      const track = element("div", "goal-track h-2 rounded-small bg-surface-variant overflow-hidden [&>span]:block [&>span]:h-full [&>span]:rounded-small [&>span]:bg-primary [&>span]:w-(--value) [&>span]:transition-[width] [&>span]:duration-500");
       const fill = element("span");
       const percent = Math.round(group.done / group.total * 100);
       graphValue(fill, "width", percent, `goal:${activeDate}:${category}`);
       track.setAttribute("aria-hidden", "true");
       track.append(fill);
-      content.append(element("p", "goal-label", category), track, element("div", "goal-detail", `${group.done} из ${group.total} · ${percent}%`));
+      content.append(element("p", "goal-label text-caption wrap-anywhere mt-0 mb-2 font-medium", category), track, element("div", "goal-detail text-caption text-on-surface-variant mt-2 text-right", `${group.done} из ${group.total} · ${percent}%`));
       row.append(categoryIcon(group.entry), content);
       $("goal-list").append(row);
     });
-    if (!groups.size) $("goal-list").append(element("p", "empty", "Добавьте привычку — здесь появятся ваши цели и маленькие победы."));
+    if (!groups.size) $("goal-list").append(element("p", "empty p-4 border border-dashed border-outline rounded-control text-caption text-center text-on-surface-variant mb-2", "Добавьте привычку — здесь появятся ваши цели и маленькие победы."));
     $("all-goals").hidden = groups.size <= 3;
     $("all-goals").textContent = showAllGoals ? "Свернуть" : "Все цели";
     const ratio = habits.length ? done / habits.length : 0;
@@ -473,9 +473,9 @@
     dates.forEach(date => {
       const mood = date > activeDate ? undefined : appearance.moods[date];
       const status = date > activeDate ? "Ещё впереди" : mood === undefined ? "Нет записи" : labels[mood];
-      const cell = element("li", mood === undefined ? "mood-day is-empty" : "mood-day");
-      cell.append(element("span", "mood-date", date.slice(8)));
-      if (mood === undefined) cell.append(element("span", "mood-missing", date > activeDate ? "·" : "—"));
+      const cell = element("li", mood === undefined ? "mood-day is-empty flex items-center flex-col gap-2 min-h-12" : "mood-day flex items-center flex-col gap-2 min-h-12");
+      cell.append(element("span", "mood-date text-caption text-on-surface-variant", date.slice(8)));
+      if (mood === undefined) cell.append(element("span", "mood-missing text-on-surface-variant", date > activeDate ? "·" : "—"));
       else { const icon = svgIcon("mood-" + mood); icon.classList.add("mood-history-face"); cell.append(icon); }
       cell.setAttribute("aria-label", formatDate(date) + ": " + status);
       cell.title = formatDate(date) + ": " + status;
@@ -521,8 +521,8 @@
   function renderTodayEntry(entry, day) {
     const completed = day.completed.includes(entry.id);
     const priority = day.priorities.includes(entry.id);
-    const item = element("li", `entry${completed ? " is-complete" : ""}${priority ? " is-priority" : ""}`);
-    const content = element("div", "today-content");
+    const item = element("li", `entry [&_h3]:leading-snug [&.is-complete_h3]:line-through [&.is-complete_h3]:decoration-outline [&.is-priority]:border-l-4! [&.is-priority]:border-l-primary!${completed ? " is-complete" : ""}${priority ? " is-priority" : ""}`);
+    const content = element("div", "today-content min-w-0 wrap-anywhere [&>h3]:m-0! [&>h3]:text-body! [&>h3]:font-medium! [&>.hint]:mt-2 [&>.hint]:mb-0 [&_details_p]:text-on-surface-variant [&_details_p]:whitespace-pre-wrap");
     const actions = element("div", "today-controls");
     content.append(element("h3", "", entry.name), element("p", "hint", entry.category + (priority ? " · Приоритет дня" : "")));
     if (entry.description) {
@@ -657,7 +657,7 @@
     input.addEventListener("keydown", event => {
       if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); apply(0, "save"); }
     });
-    const progress = element("progress", "quantity-progress");
+    const progress = element("progress", "quantity-progress w-full h-3 accent-primary");
     progress.max = 100;
     progress.value = percent;
     progress.setAttribute("aria-label", `Прогресс: ${entry.name}`);
@@ -817,19 +817,19 @@
       incomplete ||= progress.status === "unknown";
       const row = element("li");
       const label = `${dayNames[dateObject(key).getDay()]} ${key.slice(8)}.${key.slice(5, 7)}`;
-      const track = element("div", "chart-track");
+      const track = element("div", "chart-track border-0 h-32 w-3/4 max-w-6 relative flex items-end rounded-t-small [&:not([data-status=planned])]:border-b [&:not([data-status=planned])]:border-solid [&:not([data-status=planned])]:border-outline");
       track.setAttribute("aria-hidden", "true");
-      const fill = element("div", "chart-fill");
+      const fill = element("div", "chart-fill h-(--value) w-full min-h-0 bg-primary rounded-t-small transition-[height] duration-500 [.is-today_&]:outline [.is-today_&]:outline-1 [.is-today_&]:outline-primary");
       graphValue(fill, "height", progress.percent, `day:${key}`);
       track.dataset.status = progress.status;
       if (key === activeDate) row.classList.add("is-today");
       track.append(fill);
       const detail = { future: "Ещё впереди", unknown: "Нет данных", empty: "Нет плана",
         planned: `Выполнено ${progress.done} из ${progress.total}` }[progress.status];
-      if (progress.status !== "planned") track.append(element("span", "chart-unknown", progress.status === "unknown" ? "?" : "—"));
+      if (progress.status !== "planned") track.append(element("span", "chart-unknown absolute bottom-2 text-on-surface-variant text-caption", progress.status === "unknown" ? "?" : "—"));
       row.tabIndex = 0;
       row.setAttribute("aria-label", label + ": " + detail + (progress.status === "planned" ? " · " + progress.percent + "%" : ""));
-      row.append(track, element("span", "chart-day", dayNames[dateObject(key).getDay()]), element("span", "chart-date", key.slice(8) + "." + key.slice(5, 7)), element("span", "chart-detail", detail));
+      row.append(track, element("span", "chart-day text-caption text-on-surface-variant mt-2", dayNames[dateObject(key).getDay()]), element("span", "chart-date text-caption text-on-surface-variant", key.slice(8) + "." + key.slice(5, 7)), element("span", "chart-detail absolute z-4 opacity-0 pointer-events-none bottom-1/2 bg-on-surface text-surface p-2 rounded-control text-caption w-32 text-center", detail));
       chart.append(row);
     }
     $("week-summary").textContent = `Итог недели · ${total ? Math.round(done / total * 100) : 0}% · Выполнено ${done} из ${total}` +
@@ -850,7 +850,7 @@
     $("calendar-empty").hidden = habits.size > 0;
     $("habit-calendar").hidden = habits.size === 0;
     $("calendar-help").hidden = habits.size === 0;
-    const table = element("table", "habit-table");
+    const table = element("table", "habit-table border-separate border-spacing-0 text-caption w-max min-w-full [&_caption]:text-left [&_caption]:p-4 [&_th]:p-2 [&_td]:p-2 [&_th]:border-0 [&_th]:border-b [&_td]:border-0 [&_td]:border-b [&_th]:border-solid [&_td]:border-solid [&_th]:border-outline-variant [&_td]:border-outline-variant [&_th]:text-center [&_td]:text-center [&_th]:min-w-14 [&_td]:min-w-14 [&_thead_th]:bg-surface-variant [&_thead_th]:font-medium [&_th:first-child]:sticky [&_th:first-child]:left-0 [&_th:first-child]:z-1 [&_th:first-child]:bg-surface-container [&_th:first-child]:w-36 [&_th:first-child]:min-w-36 [&_th:first-child]:max-w-36 [&_th:first-child]:wrap-anywhere [&_th:first-child]:text-left [&_td]:text-lg [&_.habit-done]:bg-primary-container [&_.habit-done]:text-on-primary-container [&_.habit-missed]:bg-secondary-container [&_.habit-missed]:text-on-secondary-container [&_.habit-unknown]:bg-surface-variant [&_.habit-unknown]:text-on-surface-variant");
     table.append(element("caption", "", "Ежедневные отметки привычек"));
     const head = element("thead");
     const headings = element("tr");
@@ -1207,13 +1207,13 @@
     $("empty-list").textContent = searchQuery ? "Ничего не найдено" : "Пока здесь чистый лист. Добавьте первую привычку или задачу.";
     $("entry-count").textContent = String(state.entries.length);
     state.entries.filter(matchesSearch).forEach(entry => {
-      const item = element("li", "entry");
-      const meta = element("div", "entry-meta");
+      const item = element("li", "entry [&_h3]:leading-snug [&.is-complete_h3]:line-through [&.is-complete_h3]:decoration-outline [&.is-priority]:border-l-4! [&.is-priority]:border-l-primary!");
+      const meta = element("div", "entry-meta flex items-center gap-2 flex-wrap text-caption text-on-surface-variant [&>span:not(.category-icon)]:bg-surface-variant [&>span:not(.category-icon)]:p-2 [&>span:not(.category-icon)]:rounded-small");
       meta.append(categoryIcon(entry), element("span", "", entry.type === "habit" ? "Привычка" : "Задача"), element("span", "", entry.category));
       item.append(meta, element("h3", "", entry.name));
-      if (entry.description) item.append(element("p", "entry-description", entry.description));
-      item.append(element("p", "entry-schedule", scheduleText(entry)));
-      if (entry.quantityGoal) item.append(element("p", "entry-schedule", quantityText(entry)));
+      if (entry.description) item.append(element("p", "entry-description whitespace-pre-wrap text-on-surface-variant text-caption", entry.description));
+      item.append(element("p", "entry-schedule text-on-surface-variant text-caption", scheduleText(entry)));
+      if (entry.quantityGoal) item.append(element("p", "entry-schedule text-on-surface-variant text-caption", quantityText(entry)));
       const actions = element("div", "actions");
       for (const [label, action] of [["Изменить", () => edit(entry.id)], ["Удалить", () => requestDelete(entry.id)]]) {
         const button = element("button", "secondary", label);

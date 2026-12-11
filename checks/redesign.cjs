@@ -446,7 +446,8 @@ async function checkRefinements() {
   assert(weighted.$("plant-caption").textContent.endsWith("40%"));
   assert.equal(weighted.$("metric-done").textContent,"2");
   assert.equal(weighted.$("metric-waiting").textContent,"3");
-  assert(html.includes("Привычки и задачи</p><div class=\"ring-wrap\""));
+  assert.match(html, /Привычки и задачи<\/p><div class="ring-wrap(?:\s[^"]*)?"/);
+  assert(weighted.document.querySelector('.ring-wrap'));
   assert(html.includes("Только привычки"));
 
   const panels = boot(saved);
