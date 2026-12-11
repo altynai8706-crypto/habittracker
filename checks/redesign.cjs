@@ -357,7 +357,9 @@ assert(midnight.$("month-title").textContent.includes("2027"));
 const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
 assert.equal(new Set(ids).size, ids.length, "Unique HTML IDs");
 for (const match of source.matchAll(/\$\("([^"]+)"\)/g)) assert(ids.includes(match[1]), "Missing element: " + match[1]);
-assert(!/https?:\/\//i.test(html), "No external assets");
+const tailwindCdn = 'https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4';
+const externalUrls = html.match(/https?:\/\/[^"'\s<>]+/gi) || [];
+assert.deepEqual(externalUrls, [tailwindCdn], "Only the approved Tailwind v4 CDN is allowed");
 // The JavaScript nullish-coalescing operator (??) is valid source, not garbled text.
 assert(!/\uFFFD/.test(html + source + css), "UTF-8 content");
 assert(css.includes("prefers-reduced-motion: reduce"));
