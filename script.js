@@ -374,11 +374,11 @@
       graphValue(fill, "width", percent, `goal:${activeDate}:${category}`);
       track.setAttribute("aria-hidden", "true");
       track.append(fill);
-      content.append(element("p", "goal-label text-caption wrap-anywhere mt-0 mb-2 font-medium", category), track, element("div", "goal-detail text-caption text-on-surface-variant mt-2 text-right", `${group.done} из ${group.total} · ${percent}%`));
+      content.append(element("p", "goal-label text-caption wrap-anywhere mt-0 mb-2 font-medium mt-0", category), track, element("div", "goal-detail text-caption text-on-surface-variant mt-2 text-right", `${group.done} из ${group.total} · ${percent}%`));
       row.append(categoryIcon(group.entry), content);
       $("goal-list").append(row);
     });
-    if (!groups.size) $("goal-list").append(element("p", "empty p-4 border border-dashed border-outline rounded-control text-caption text-center text-on-surface-variant mb-2", "Добавьте привычку — здесь появятся ваши цели и маленькие победы."));
+    if (!groups.size) $("goal-list").append(element("p", "empty p-4 border border-dashed border-outline rounded-control text-caption text-center text-on-surface-variant mb-2 mt-0", "Добавьте привычку — здесь появятся ваши цели и маленькие победы."));
     $("all-goals").hidden = groups.size <= 3;
     $("all-goals").textContent = showAllGoals ? "Свернуть" : "Все цели";
     const ratio = habits.length ? done / habits.length : 0;
@@ -492,11 +492,11 @@
     next.setDate(0);
     const grid = $("month-grid");
     grid.replaceChildren();
-    ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].forEach(text => grid.append(element("span", "month-weekday", text)));
+    ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].forEach(text => grid.append(element("span", "month-weekday text-on-surface-variant text-caption", text)));
     for (let blank = 0; blank < (first.getDay() + 6) % 7; blank++) grid.append(element("span"));
     for (let day = 1; day <= next.getDate(); day++) {
       const key = calendarMonth.slice(0, 8) + String(day).padStart(2, "0");
-      const cell = element("span", key === activeDate ? "month-today" : key > activeDate ? "month-future" : state.days?.[key] ? "month-known" : "", String(day));
+      const cell = element("span", key === activeDate ? "month-today bg-primary text-on-primary" : key > activeDate ? "month-future text-on-surface-variant" : state.days?.[key] ? "month-known ring-1 ring-inset ring-outline" : "", String(day));
       cell.dataset.date = key;
       const progress = progressFor(key);
       if (key <= activeDate && progress.status === "planned") {
@@ -522,18 +522,18 @@
     const completed = day.completed.includes(entry.id);
     const priority = day.priorities.includes(entry.id);
     const item = element("li", `entry [&_h3]:leading-snug [&.is-complete_h3]:line-through [&.is-complete_h3]:decoration-outline [&.is-priority]:border-l-4! [&.is-priority]:border-l-primary!${completed ? " is-complete" : ""}${priority ? " is-priority" : ""}`);
-    const content = element("div", "today-content min-w-0 wrap-anywhere [&>h3]:m-0! [&>h3]:text-body! [&>h3]:font-medium! [&>.hint]:mt-2 [&>.hint]:mb-0 [&_details_p]:text-on-surface-variant [&_details_p]:whitespace-pre-wrap");
-    const actions = element("div", "today-controls");
-    content.append(element("h3", "", entry.name), element("p", "hint", entry.category + (priority ? " · Приоритет дня" : "")));
+    const content = element("div", "today-content min-w-0 wrap-anywhere [&>h3]:m-0! [&>h3]:text-body! [&>h3]:font-medium! [&>.hint]:mt-2 [&>.hint]:mb-0 [&_details_p]:text-on-surface-variant [&_details_p]:whitespace-pre-wrap [&_details]:text-caption [&_details]:mt-2 [&_summary]:flex [&_summary]:items-center");
+    const actions = element("div", "today-controls flex items-center justify-end");
+    content.append(element("h3", "mt-0 mb-2 text-body font-semibold", entry.name), element("p", "hint mt-0 text-caption text-on-surface-variant font-normal", entry.category + (priority ? " · Приоритет дня" : "")));
     if (entry.description) {
       const details = element("details");
-      details.append(element("summary", "", "Подробнее"), element("p", "", entry.description));
+      details.append(element("summary", "min-h-11 content-center cursor-pointer text-body font-semibold text-on-surface focus-visible:outline-3 focus-visible:outline-primary focus-visible:outline-offset-4", "Подробнее"), element("p", "mt-0", entry.description));
       content.append(details);
     }
     if (entry.quantityGoal) content.append(renderQuantity(entry, day));
     if (entry.type === "habit" && !entry.quantityGoal && !completed) {
       const started = (appearance.started[activeDate] || []).includes(entry.id);
-      const start = element("button", `start-button${started ? " is-started" : ""}`);
+      const start = element("button", `font-sans start-button grid place-items-center p-0! size-11 rounded-full! bg-transparent text-primary [&_.icon]:size-4! [&.is-started]:bg-secondary-container [&.is-started]:text-on-secondary-container [&.is-started]:ring-1 [&.is-started]:ring-outline${started ? " is-started" : ""} min-w-11 min-h-11 border border-solid border-transparent rounded-control px-4 py-2 font-semibold cursor-pointer transition-colors hover:brightness-95 active:brightness-90 disabled:bg-surface-variant disabled:text-on-surface-variant disabled:border-outline disabled:border-dashed disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-primary focus-visible:outline-offset-4`);
       start.append(svgIcon("clock"));
       start.title = started ? "В процессе · Отложить" : "Начать";
       start.type = "button";
@@ -551,8 +551,8 @@
       });
       actions.append(start);
     }
-    const label = element("label", "completion");
-    const checkbox = element("input");
+    const label = element("label", "completion inline-flex items-center justify-center min-h-11 min-w-11 gap-2 cursor-pointer");
+    const checkbox = element("input", "font-sans size-11 shrink-0 m-0 accent-primary cursor-pointer focus-visible:outline-3 focus-visible:outline-primary focus-visible:outline-offset-4");
     checkbox.type = "checkbox";
     checkbox.checked = completed;
     checkbox.disabled = loadFailed || Boolean(entry.quantityGoal);
@@ -564,7 +564,7 @@
     label.append(checkbox);
     if (!entry.quantityGoal) actions.append(label);
     if (entry.type === "task") {
-      const button = element("button", "secondary priority-button", priority ? "Снять приоритет" : "В приоритет");
+      const button = element("button", "font-sans secondary priority-button min-w-11 min-h-11 border border-solid border-transparent rounded-control px-4 py-2 font-semibold cursor-pointer transition-colors hover:brightness-95 active:brightness-90 disabled:bg-surface-variant disabled:text-on-surface-variant disabled:border-outline disabled:border-dashed disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-primary focus-visible:outline-offset-4 bg-surface-variant text-primary border-outline-variant text-caption aria-pressed:bg-primary-container aria-pressed:text-on-primary-container aria-pressed:border-primary aria-pressed:underline", priority ? "Снять приоритет" : "В приоритет");
       button.type = "button";
       button.disabled = loadFailed;
       button.dataset.entryId = entry.id;
@@ -601,10 +601,10 @@
     const amount = day.quantities?.[entry.id] ?? 0;
     const goal = entry.quantityGoal;
     const percent = Math.min(100, Math.round(100 * amount / goal.target));
-    const box = element("form", "quantity-control");
+    const box = element("form", "quantity-control grid gap-2 mt-2 min-w-0 [&_p]:m-0 [&_p]:wrap-anywhere");
     box.dataset.entryId = entry.id;
-    const label = element("label", "quantity-label", `Количество · ${goal.unit}`);
-    const input = element("input");
+    const label = element("label", "quantity-label font-semibold text-caption grid gap-2 wrap-anywhere", `Количество · ${goal.unit}`);
+    const input = element("input", "font-sans block w-full min-w-0 min-h-11 mt-2 border border-solid border-outline rounded-control bg-surface-container text-on-surface px-4 py-2 text-base placeholder:text-on-surface-variant placeholder:opacity-100 disabled:bg-surface-variant disabled:text-on-surface-variant disabled:border-dashed disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-primary focus-visible:outline-offset-4");
     input.type = "text";
     input.setAttribute("inputmode", "decimal");
     input.setAttribute("aria-label", `Количество: ${entry.name}, ${goal.unit}`);
@@ -613,8 +613,8 @@
     const keepDraft = () => quantityDrafts.set(key, { value: input.value, date: dateKey, name: entry.name, unit: goal.unit });
     input.addEventListener("input", () => { keepDraft(); ensureDay(); });
     label.append(input);
-    const buttons = element("div", "quantity-buttons");
-    const error = element("p", "error");
+    const buttons = element("div", "quantity-buttons flex flex-wrap gap-2");
+    const error = element("p", "error mt-0 text-error bg-error-container border border-solid border-error p-4 rounded-control text-caption wrap-anywhere my-2");
     error.setAttribute("role", "alert");
     error.hidden = true;
     const apply = (direction, focusAction) => {
@@ -645,7 +645,7 @@
       row?.querySelector(`[data-quantity-action="${focusAction}"]`)?.focus();
     };
     for (const [text, action, direction] of [["−", "minus", -1], ["+", "plus", 1], ["Сохранить", "save", 0]]) {
-      const button = element("button", "secondary", text);
+      const button = element("button", "font-sans secondary min-w-11 min-h-11 border border-solid border-transparent rounded-control px-4 py-2 font-semibold cursor-pointer transition-colors hover:brightness-95 active:brightness-90 disabled:bg-surface-variant disabled:text-on-surface-variant disabled:border-outline disabled:border-dashed disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-primary focus-visible:outline-offset-4 bg-surface-variant text-primary border-outline-variant", text);
       button.type = direction ? "button" : "submit";
       button.disabled = loadFailed;
       button.dataset.quantityAction = action;
@@ -662,9 +662,9 @@
     progress.value = percent;
     progress.setAttribute("aria-label", `Прогресс: ${entry.name}`);
     progress.setAttribute("aria-valuetext", `${formatQuantity(amount)} из ${formatQuantity(goal.target)} ${goal.unit} · ${percent}%`);
-    box.append(label, buttons, element("p", "hint", `Шаг: ${formatQuantity(goal.step ?? 1)} ${goal.unit}`),
-      element("p", "quantity-result", `${formatQuantity(amount)} из ${formatQuantity(goal.target)} · ${percent}%`), progress,
-      element("p", "hint", amount >= goal.target ? "Выполнено" : amount > 0 ? "В процессе" : "Ожидает"), error);
+    box.append(label, buttons, element("p", "hint mt-0 text-caption text-on-surface-variant font-normal", `Шаг: ${formatQuantity(goal.step ?? 1)} ${goal.unit}`),
+      element("p", "quantity-result mt-0", `${formatQuantity(amount)} из ${formatQuantity(goal.target)} · ${percent}%`), progress,
+      element("p", "hint mt-0 text-caption text-on-surface-variant font-normal", amount >= goal.target ? "Выполнено" : amount > 0 ? "В процессе" : "Ожидает"), error);
     return box;
   }
 
@@ -674,10 +674,10 @@
     const earlier = [...quantityDrafts.values()].filter(draft => draft.date !== activeDate);
     recovery.hidden = earlier.length === 0;
     if (!earlier.length) return;
-    recovery.append(element("p", "hint", "Дата изменилась. Эти количества не сохранены и не перенесены на сегодня. Скопируйте нужное число и введите его в сегодняшний план."));
+    recovery.append(element("p", "hint mt-0 text-caption text-on-surface-variant font-normal", "Дата изменилась. Эти количества не сохранены и не перенесены на сегодня. Скопируйте нужное число и введите его в сегодняшний план."));
     for (const draft of earlier) {
-      const label = element("label", "quantity-label", `${draft.name} · ${draft.date} · ${draft.unit}`);
-      const input = element("input");
+      const label = element("label", "quantity-label font-semibold text-caption grid gap-2 wrap-anywhere", `${draft.name} · ${draft.date} · ${draft.unit}`);
+      const input = element("input", "font-sans block w-full min-w-0 min-h-11 mt-2 border border-solid border-outline rounded-control bg-surface-container text-on-surface px-4 py-2 text-base placeholder:text-on-surface-variant placeholder:opacity-100 disabled:bg-surface-variant disabled:text-on-surface-variant disabled:border-dashed disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-primary focus-visible:outline-offset-4");
       input.type = "text";
       input.value = draft.value;
       input.readOnly = true;
@@ -1210,13 +1210,13 @@
       const item = element("li", "entry [&_h3]:leading-snug [&.is-complete_h3]:line-through [&.is-complete_h3]:decoration-outline [&.is-priority]:border-l-4! [&.is-priority]:border-l-primary!");
       const meta = element("div", "entry-meta flex items-center gap-2 flex-wrap text-caption text-on-surface-variant [&>span:not(.category-icon)]:bg-surface-variant [&>span:not(.category-icon)]:p-2 [&>span:not(.category-icon)]:rounded-small");
       meta.append(categoryIcon(entry), element("span", "", entry.type === "habit" ? "Привычка" : "Задача"), element("span", "", entry.category));
-      item.append(meta, element("h3", "", entry.name));
-      if (entry.description) item.append(element("p", "entry-description whitespace-pre-wrap text-on-surface-variant text-caption", entry.description));
-      item.append(element("p", "entry-schedule text-on-surface-variant text-caption", scheduleText(entry)));
-      if (entry.quantityGoal) item.append(element("p", "entry-schedule text-on-surface-variant text-caption", quantityText(entry)));
-      const actions = element("div", "actions");
+      item.append(meta, element("h3", "mt-0 mb-2 text-body font-semibold", entry.name));
+      if (entry.description) item.append(element("p", "entry-description whitespace-pre-wrap text-on-surface-variant text-caption mt-0", entry.description));
+      item.append(element("p", "entry-schedule text-on-surface-variant text-caption mt-0", scheduleText(entry)));
+      if (entry.quantityGoal) item.append(element("p", "entry-schedule text-on-surface-variant text-caption mt-0", quantityText(entry)));
+      const actions = element("div", "actions flex flex-wrap gap-2");
       for (const [label, action] of [["Изменить", () => edit(entry.id)], ["Удалить", () => requestDelete(entry.id)]]) {
-        const button = element("button", "secondary", label);
+        const button = element("button", "font-sans secondary min-w-11 min-h-11 border border-solid border-transparent rounded-control px-4 py-2 font-semibold cursor-pointer transition-colors hover:brightness-95 active:brightness-90 disabled:bg-surface-variant disabled:text-on-surface-variant disabled:border-outline disabled:border-dashed disabled:cursor-not-allowed focus-visible:outline-3 focus-visible:outline-primary focus-visible:outline-offset-4 bg-surface-variant text-primary border-outline-variant", label);
         button.type = "button";
         button.setAttribute("aria-label", `${label}: ${entry.name}`);
         button.addEventListener("click", action);

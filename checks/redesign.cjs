@@ -632,8 +632,10 @@ async function checkFinal() {
   for(const [date,level] of [["23","zero"],["24","low"],["25","medium"],["26","full"],["28","future"],["21","unknown"],["22","empty"]]) {
     const cell = cells.find(node=>node.dataset.date === "2026-11-"+date);
     assert.equal(cell.dataset.productivity,level);
+    assert.equal(cell.textContent, String(Number(date)), "Calendar day remains a number after styling");
   }
   assert.equal(calendar.api.moodDates().length,7);
+  assert(calendar.$("mood-history-grid").children.find(cell=>cell.dataset.date === "2026-11-23").classList.contains("mood-day"));
   assert(calendar.$("mood-history-grid").children.find(cell=>cell.dataset.date === "2026-11-23").getAttribute("aria-label").includes("Отлично"));
   assert(calendar.$("mood-history-grid").children.find(cell=>cell.dataset.date === "2026-11-28").getAttribute("aria-label").includes("Ещё впереди"));
   calendar.$("mood-period").value="month";
@@ -651,7 +653,7 @@ async function checkFinal() {
   calendar.failure.now=new Date(2026,10,28,0,0).getTime();
   calendar.api.ensureDay();
   assert.notEqual(calendar.$("daily-quote").textContent,quote);
-  assert(css.includes("261px") && css.includes("124px") && css.includes("330px"));
+  assert(css.includes("261px") && html.includes("size-[124px]") && html.includes("w-[330px]"));
   const interruptedSeed = Object.fromEntries(sourceApp.storage);
   interruptedSeed["my-day.backup.pending.v1"] = "{broken";
   const interrupted = boot(undefined,undefined,{seedStorage:interruptedSeed});
