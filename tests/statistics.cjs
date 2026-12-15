@@ -24,8 +24,13 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     let sequence = 0;
     let sessionId;
     const pending = new Map();
+    const browserErrors = [];
     const onMessage = data => {
       const result = JSON.parse(data);
+      if (result.method === 'Runtime.exceptionThrown' ||
+          (result.method === 'Runtime.consoleAPICalled' && result.params.type === 'error')) {
+        browserErrors.push(result.params);
+      }
       if (!result.id) return;
       const job = pending.get(result.id);
       if (!job) return;
@@ -58,6 +63,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
       return result.result.value;
     };
     await send('Page.enable');
+    await send('Runtime.enable');
     await send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Qyzylorda' });
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       window.testNow = sessionStorage.getItem('testNow') || '2026-11-26T12:00:00+05:00';
@@ -99,6 +105,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
       description: '', category: 'Другое', frequency: 'daily', days: [], date: '', ...extra });
     const day = (entries, completed = []) => ({ entries, completed, priorities: [], notes: '' });
     const readState = () => evaluate(`JSON.parse(localStorage.getItem('my-day.entries.v1'))`);
+    await require('./entry-validation.cjs')({ evaluate, send, setField, click, text, readState, reload, seed });
     assert.match(await text('statistics-today'), /0%/);
     assert.equal(await evaluate(`document.querySelectorAll('#week-chart li').length`), 7);
 
@@ -152,7 +159,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     await setField('quantity-target', '0');
     await click('save-entry');
     assert.equal((await readState()).entries.length, 5);
-    assert(await text('form-error'));
+    assert.equal(await text('quantity-target-error'), 'Цель должна быть больше 0 и не больше 1 000 000.');
     await setField('quantity-target', '1,5');
     await click('save-entry');
     let water = (await readState()).entries.at(-1);
@@ -460,7 +467,8 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(await evaluate(`document.getElementById('reflection-win').readOnly`), true);
     assert.equal(await evaluate(`document.getElementById('save-entry').disabled`), true);
     assert.deepEqual(await evaluate('window.testErrors'), []);
-    console.log('PASS: real browser form/progress/F5/statistics/history/reflection/rollover/storage failure/375px; theme, generated photo decoding, profile and mood persistence; JSON file validation/confirmation/import/reload/restore');
+    assert.deepEqual(browserErrors, [], 'No uncaught exceptions or console.error across all reloads');
+    console.log('PASS: real browser form/progress/F5/statistics/history/reflection/rollover/storage failure/375px; theme, generated photo decoding, profile and mood persistence; JSON file validation/confirmation/import/reload/restore; no uncaught exceptions or console.error across reloads');
     await send('Browser.close');
   } finally {
     browser.kill();

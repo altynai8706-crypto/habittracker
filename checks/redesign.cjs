@@ -688,7 +688,7 @@ async function checkQuantityConfiguration() {
     await app.$("entry-form").emit("submit");
     assert.equal(app.api.state.entries.length, habits.length, id + ": " + bad);
     assert.equal(app.$(id).value, bad);
-    assert(app.$("form-error").textContent);
+    assert(app.$(id + "-error").textContent);
     app.$(id).value = before;
   }
   await app.$("entry-form").emit("submit");
