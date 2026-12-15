@@ -1,6 +1,15 @@
 "use strict";
 
 (() => {
+  const tips = [
+    "Начните с одной небольшой привычки.",
+    "Выберите одну главную задачу на сегодня.",
+    "Делайте короткие перерывы между делами.",
+    "Уделите несколько минут чтению.",
+    "Вечером отметьте, чему научились за день.",
+    "Даже маленький шаг приближает тебя к цели."
+  ];
+  let tipIndex = 0;
   const STORAGE_KEY = "my-day.entries.v1";
   const builtInCategories = ["Здоровье", "Спорт", "Питание", "Работа и бизнес", "Обучение", "Саморазвитие", "Семья", "Дом", "Финансы", "Духовное развитие", "Отдых", "Другое"];
   const dayNames = { 1: "Пн", 2: "Вт", 3: "Ср", 4: "Чт", 5: "Пт", 6: "Сб", 0: "Вс" };
@@ -418,20 +427,21 @@
     }
     $("greeting").textContent = greeting + "!";
 
-    const tips = [
-      "Начните с одной небольшой привычки.",
-      "Выберите одну главную задачу на сегодня.",
-      "Делайте короткие перерывы между делами.",
-      "Уделите несколько минут чтению.",
-      "Вечером отметьте, чему научились за день.",
-      "Даже маленький шаг приближает тебя к цели."
-    ];
     const tip = $("daily-tip");
     if (tip.dataset.date !== activeDate) {
-      const index = Math.floor(Math.random() * tips.length);
-      tip.textContent = "Совет дня: " + tips[index];
+      tipIndex = Math.floor(Math.random() * tips.length);
+      tip.textContent = "Совет дня: " + tips[tipIndex];
       tip.dataset.date = activeDate;
     }
+  }
+
+  // Показывает следующий совет, после последнего возвращается к первому.
+  function showNextTip() {
+    tipIndex += 1;
+    if (tipIndex >= tips.length) {
+      tipIndex = 0;
+    }
+    $("daily-tip").textContent = "Совет дня: " + tips[tipIndex];
   }
 
   function renderProfile() {
@@ -1535,6 +1545,7 @@
     const disclosures = { "#history": "history", "#records": "records", "#notes": "notes" };
     if (Object.hasOwn(disclosures, current)) $(disclosures[current]).open = true;
   }
+  document.getElementById("next-tip").addEventListener("click", showNextTip);
   window.addEventListener("hashchange", updateNavigation);
   updateNavigation();
   setInterval(renderProfile, 60000);
