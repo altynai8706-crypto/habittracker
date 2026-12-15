@@ -769,10 +769,13 @@
     }
   }
 
-  // Проверяет обязательную единицу измерения без ограничения её длины.
+  // Проверяет обязательную единицу измерения и предел в 30 Unicode-символов.
   function validateQuantityUnit(value) {
-    if (!value.trim()) {
+    const text = value.trim();
+    if (!text) {
       return "Введите единицу измерения.";
+    } else if ([...text].length > 30) {
+      return "Единица измерения должна быть не длиннее 30 символов";
     } else {
       return "";
     }

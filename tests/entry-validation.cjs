@@ -81,6 +81,9 @@ module.exports = async function checkEntryValidation({ evaluate, send, setField,
   }
   await rejectField('quantity-unit', '', 'Введите единицу измерения.');
   await rejectField('quantity-unit', '   ', 'Введите единицу измерения.');
+  for (const symbol of ['а', '🌿']) {
+    await rejectField('quantity-unit', ` ${symbol.repeat(31)} `, 'Единица измерения должна быть не длиннее 30 символов');
+  }
   await rejectField('entry-name', 'а'.repeat(101), longName);
   for (const value of ['5,5', '5.5', '0,25', '0.25', '.5', ',5', '5.', '5,', ' 2 ', '1000000']) {
     await openQuantity();
@@ -100,10 +103,16 @@ module.exports = async function checkEntryValidation({ evaluate, send, setField,
   }
   await openQuantity();
   await setField('entry-name', '🌿'.repeat(100));
-  await setField('quantity-unit', 'единица'.repeat(30));
+  await setField('quantity-unit', ' ' + '🌿'.repeat(30) + ' ');
   await click('save-entry');
   assert.equal((await readState()).entries.at(-1).name, '🌿'.repeat(100), 'Unicode code points, not UTF-16 units');
-  assert.equal((await readState()).entries.at(-1).quantityGoal.unit, 'единица'.repeat(30));
+  assert.equal((await readState()).entries.at(-1).quantityGoal.unit, '🌿'.repeat(30));
+  await openQuantity();
+  await setField('quantity-unit', ' ' + 'а'.repeat(30) + ' ');
+  await click('save-entry');
+  assert.equal((await readState()).entries.at(-1).quantityGoal.unit, 'а'.repeat(30));
+  await reload();
+  assert.equal((await readState()).entries.at(-1).quantityGoal.unit, 'а'.repeat(30));
 
   await openQuantity();
   for (const [index, value] of ['', '0', '   ', 'abc'].entries()) await setField(fieldIds[index], value);
@@ -195,6 +204,25 @@ module.exports = async function checkEntryValidation({ evaluate, send, setField,
   // Открывает сохранённую привычку через кнопку редактирования.
   const editWater = () => evaluate(`document.getElementById('records').open = true;
     [...document.querySelectorAll('#entry-list button')].find(button => button.getAttribute('aria-label') === 'Изменить: Вода').click()`);
+  for (const symbol of ['а', '🌿']) {
+    await editWater();
+    const beforeUnitEdit = await readState();
+    const longUnit = ' ' + symbol.repeat(31) + ' ';
+    await setField('quantity-unit', longUnit);
+    await click('save-entry');
+    const rejected = await formState();
+    assert.deepEqual(await readState(), beforeUnitEdit);
+    assert.equal(rejected.open, true);
+    assert.equal(rejected.focus, 'quantity-unit');
+    assert.equal(rejected.values[2], longUnit);
+    assert.deepEqual(rejected.errors[2], { text: 'Единица измерения должна быть не длиннее 30 символов', hidden: false, invalid: 'true' });
+    await setField('quantity-unit', ' ' + symbol.repeat(30) + ' ');
+    assert.deepEqual((await formState()).errors[2], { text: '', hidden: true, invalid: null });
+    await click('save-entry');
+    assert.equal((await readState()).entries.find(entry => entry.id === water.id).quantityGoal.unit, symbol.repeat(30));
+    assert.deepEqual((await readState()).days['2026-11-25'], past);
+  }
+  console.log('PASS: unit length 30/31, Unicode, trim, create/edit, exact error/focus/preserved input, live correction and unchanged history');
   await editWater();
   const beforeEdit = await readState();
   await setField('quantity-target', '0');
