@@ -21,6 +21,12 @@
   const quantityUnit = $("quantity-unit");
   const quantityStep = $("quantity-step");
   const name = $("entry-name");
+  const entryFieldErrors = new Map([
+    [name, $("entry-name-error")],
+    [quantityTarget, $("quantity-target-error")],
+    [quantityUnit, $("quantity-unit-error")],
+    [quantityStep, $("quantity-step-error")]
+  ]);
   const description = $("entry-description");
   const category = $("entry-category");
   const frequency = $("entry-frequency");
@@ -800,6 +806,33 @@
     return fields;
   }
 
+  // Показывает ошибку поля и обновляет его состояние для вспомогательных технологий.
+  function showEntryFieldError(input, text = "") {
+    const error = entryFieldErrors.get(input);
+    error.textContent = text;
+    error.hidden = !text;
+    if (text) {
+      input.setAttribute("aria-invalid", "true");
+    } else {
+      input.removeAttribute("aria-invalid");
+    }
+  }
+
+  // Убирает ошибки всех полей, не меняя введённые значения.
+  function clearEntryFieldErrors() {
+    for (const input of entryFieldErrors.keys()) showEntryFieldError(input);
+  }
+
+  // Перепроверяет при вводе только поле с уже показанной ошибкой.
+  function recheckEntryField(event) {
+    const input = event.currentTarget;
+    if (!entryFieldErrors.get(input).hidden) {
+      const quantitative = type.value === "habit" && tracking.value === "quantity";
+      const field = validateEntryFields(quantitative).find(field => field.input === input);
+      showEntryFieldError(input, field ? field.error : "");
+    }
+  }
+
   function validQuantityGoal(entry) {
     if (!Object.hasOwn(entry, "quantityGoal")) return true;
     const goal = entry.quantityGoal;
@@ -1240,12 +1273,16 @@
     tracking.disabled = Boolean(previous) || type.value !== "habit";
     const quantitative = type.value === "habit" && tracking.value === "quantity";
     $("quantity-fields").hidden = !quantitative;
-    for (const input of [quantityTarget, quantityUnit, quantityStep]) input.disabled = !quantitative;
+    for (const input of [quantityTarget, quantityUnit, quantityStep]) {
+      input.disabled = !quantitative;
+      if (!quantitative) showEntryFieldError(input);
+    }
     $("tracking-locked").hidden = !previous || type.value !== "habit";
   }
 
   function resetForm() {
     form.reset();
+    clearEntryFieldErrors();
     editingId = null;
     tracking.value = "checkbox";
     quantityTarget.value = "";
@@ -1356,9 +1393,11 @@
     message("status");
     const days = dayInputs.filter(input => input.checked).map(input => Number(input.value));
     const quantitative = type.value === "habit" && tracking.value === "quantity";
-    const invalidField = validateEntryFields(quantitative).find(field => field.error);
+    clearEntryFieldErrors();
+    const fields = validateEntryFields(quantitative);
+    for (const field of fields) showEntryFieldError(field.input, field.error);
+    const invalidField = fields.find(field => field.error);
     if (invalidField) {
-      message("form-error", invalidField.error);
       invalidField.input.focus();
       return;
     }
@@ -1436,6 +1475,7 @@
   $("cancel-edit").addEventListener("click", () => { $("entry-dialog").close(); resetForm(); });
   type.addEventListener("change", updateSchedule);
   tracking.addEventListener("change", updateQuantityFields);
+  for (const input of entryFieldErrors.keys()) input.addEventListener("input", recheckEntryField);
   frequency.addEventListener("change", updateSchedule);
   $("cancel-delete").addEventListener("click", () => $("delete-dialog").close());
   $("delete-dialog").addEventListener("close", () => { deletingId = null; });
