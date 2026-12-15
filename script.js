@@ -402,10 +402,39 @@
     renderMonth();
   }
 
-  function renderProfile() {
+  // Показывает приветствие по местному часу и случайный совет до обновления страницы или смены дня.
+  function showGreeting() {
     const hour = new Date().getHours();
-    const greeting = hour >= 5 && hour < 12 ? "Доброе утро" : hour >= 12 && hour < 18 ? "Добрый день" : hour >= 18 && hour < 23 ? "Добрый вечер" : "Доброй ночи";
-    $("greeting").textContent = greeting + (appearance.name ? ", " + appearance.name : "") + "!";
+    let greeting;
+    if (hour < 12) {
+      greeting = "Доброе утро";
+    } else if (hour < 18) {
+      greeting = "Добрый день";
+    } else {
+      greeting = "Добрый вечер";
+    }
+    if (appearance.name) {
+      greeting += ", " + appearance.name;
+    }
+    $("greeting").textContent = greeting + "!";
+
+    const tips = [
+      "Начните с одной небольшой привычки.",
+      "Выберите одну главную задачу на сегодня.",
+      "Делайте короткие перерывы между делами.",
+      "Уделите несколько минут чтению.",
+      "Вечером отметьте, чему научились за день."
+    ];
+    const tip = $("daily-tip");
+    if (tip.dataset.date !== activeDate) {
+      const index = Math.floor(Math.random() * tips.length);
+      tip.textContent = "Совет дня: " + tips[index];
+      tip.dataset.date = activeDate;
+    }
+  }
+
+  function renderProfile() {
+    showGreeting();
     $("profile-name").textContent = appearance.name || "Ваш день";
     $("profile-photo").hidden = !appearance.photo;
     $("profile-photo").src = appearance.photo;
@@ -1509,6 +1538,7 @@
   updateNavigation();
   setInterval(renderProfile, 60000);
   applyTheme();
+  showGreeting();
   if (!loadFailed) persist(state);
   renderToday(true);
   renderReflection();
