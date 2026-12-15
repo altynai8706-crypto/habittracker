@@ -23,6 +23,7 @@ class Element {
     this.defaultValue = this.value;
     this.checked = false;
     this.hidden = "hidden" in attrs;
+    this.open = "open" in attrs;
     this.className = attrs.class || "";
     this.style = { setProperty(key, value) { this[key] = value; } };
     for (const [key, value] of Object.entries(attrs)) if (key.startsWith("data-")) this.dataset[key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = value;
@@ -451,7 +452,7 @@ async function checkRefinements() {
   assert(html.includes("Только привычки"));
 
   const panels = boot(saved);
-  assert(!panels.$("records").open && !panels.$("notes").open && !panels.$("history").open);
+  assert(!panels.$("records").open && !panels.$("notes").open && panels.$("history").open);
   panels.location.hash = "#records";
   await panels.window.emit("hashchange");
   assert(panels.$("records").open);

@@ -1545,6 +1545,33 @@
     const disclosures = { "#history": "history", "#records": "records", "#notes": "notes" };
     if (Object.hasOwn(disclosures, current)) $(disclosures[current]).open = true;
   }
+  // Сворачивает или раскрывает историю по нажатию кнопки.
+  function toggleProductivityHistory(event) {
+    event.preventDefault();
+    const history = document.getElementById("history");
+    if (history.open) {
+      history.open = false;
+    } else {
+      history.open = true;
+    }
+    updateHistoryToggleButton();
+  }
+
+  // Обновляет подпись и доступное состояние кнопки истории.
+  function updateHistoryToggleButton() {
+    const history = document.getElementById("history");
+    const button = document.getElementById("toggle-productivity-history");
+    if (history.open) {
+      button.textContent = "Свернуть";
+      button.setAttribute("aria-expanded", "true");
+    } else {
+      button.textContent = "Развернуть";
+      button.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  document.getElementById("toggle-productivity-history").addEventListener("click", toggleProductivityHistory);
+  document.getElementById("history").addEventListener("toggle", updateHistoryToggleButton);
   document.getElementById("next-tip").addEventListener("click", showNextTip);
   window.addEventListener("hashchange", updateNavigation);
   updateNavigation();
