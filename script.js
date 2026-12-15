@@ -751,6 +751,55 @@
     return Number(text.replace(",", "."));
   }
 
+  // Проверяет название после удаления крайних пробелов по числу Unicode-символов.
+  function validateEntryName(value) {
+    const text = value.trim();
+    if (!text) {
+      return "Введите название привычки или задачи.";
+    } else if ([...text].length > 100) {
+      return "Название должно быть не длиннее 100 символов.";
+    } else {
+      return "";
+    }
+  }
+
+  // Проверяет обязательную единицу измерения без ограничения её длины.
+  function validateQuantityUnit(value) {
+    if (!value.trim()) {
+      return "Введите единицу измерения.";
+    } else {
+      return "";
+    }
+  }
+
+  // Проверяет пустоту, десятичный формат и диапазон цели или шага.
+  function validateQuantityField(value, field) {
+    const text = value.trim();
+    const amount = Number(text.replace(",", "."));
+    if (!text) {
+      return field === "target" ? "Введите дневную цель." : "Введите шаг.";
+    } else if (!/^-?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(text) || Number.isNaN(amount) || !Number.isFinite(amount)) {
+      return field === "target" ? "Введите цель числом с точкой или запятой." : "Введите шаг числом с точкой или запятой.";
+    } else if (amount <= 0 || amount > 1000000) {
+      return field === "target" ? "Цель должна быть больше 0 и не больше 1 000 000." : "Шаг должен быть больше 0 и не больше 1 000 000.";
+    } else {
+      return "";
+    }
+  }
+
+  // Собирает результаты проверки всех применимых полей в порядке формы.
+  function validateEntryFields(quantitative) {
+    const fields = [{ input: name, error: validateEntryName(name.value) }];
+    if (quantitative) {
+      fields.push(
+        { input: quantityTarget, error: validateQuantityField(quantityTarget.value, "target") },
+        { input: quantityUnit, error: validateQuantityUnit(quantityUnit.value) },
+        { input: quantityStep, error: validateQuantityField(quantityStep.value, "step") }
+      );
+    }
+    return fields;
+  }
+
   function validQuantityGoal(entry) {
     if (!Object.hasOwn(entry, "quantityGoal")) return true;
     const goal = entry.quantityGoal;
@@ -1299,15 +1348,18 @@
     $("delete-dialog").showModal();
   }
 
+  // Проверяет форму и сохраняет запись только при отсутствии ошибок.
   form.addEventListener("submit", event => {
     event.preventDefault();
     ensureDay();
     message("form-error");
     message("status");
     const days = dayInputs.filter(input => input.checked).map(input => Number(input.value));
-    if (!name.value.trim()) {
-      message("form-error", "Введите название привычки или задачи.");
-      name.focus();
+    const quantitative = type.value === "habit" && tracking.value === "quantity";
+    const invalidField = validateEntryFields(quantitative).find(field => field.error);
+    if (invalidField) {
+      message("form-error", invalidField.error);
+      invalidField.input.focus();
       return;
     }
     if (frequency.value === "weekly" && !days.length) {
@@ -1321,7 +1373,6 @@
       return;
     }
     const previous = state.entries.find(item => item.id === editingId);
-    const quantitative = type.value === "habit" && tracking.value === "quantity";
     if (previous && (Boolean(previous.quantityGoal) !== quantitative || (previous.quantityGoal && type.value !== "habit"))) {
       message("form-error", "Для другого способа учёта создайте отдельную привычку.");
       return;
@@ -1330,14 +1381,6 @@
     if (quantitative) {
       const target = parseQuantityInput(quantityTarget.value);
       const step = parseQuantityInput(quantityStep.value);
-      const invalid = !validQuantityNumber(target, true) ? quantityTarget :
-        !quantityUnit.value.trim() ? quantityUnit : !validQuantityNumber(step, true) ? quantityStep : null;
-      if (invalid) {
-        message("form-error", invalid === quantityUnit ? "Введите единицу измерения." :
-          "Цель и шаг должны быть числами больше 0 и не больше 1 000 000.");
-        invalid.focus();
-        return;
-      }
       quantityGoal = { ...previous?.quantityGoal, target, unit: quantityUnit.value.trim(), step };
     }
     const entry = {
