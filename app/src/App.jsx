@@ -7,6 +7,7 @@ function App() {
     { id: 'reading', name: 'Чтение', target: 20, unit: 'страниц' },
     { id: 'water', name: 'Вода', target: 8, unit: 'стаканов' },
     { id: 'english', name: 'Английский язык', target: 30, unit: 'минут' },
+    { id: 'walking', name: 'Ходьба', target: 5000, unit: 'шагов' },
   ]
 
   return (
