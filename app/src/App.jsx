@@ -1,8 +1,10 @@
 ﻿import HabitCard from './components/HabitCard.jsx'
+import { useState } from 'react'
 import './App.css'
 
 // Показывает примеры привычек в виде списка карточек.
 function App() {
+  const [areHabitsVisible, setAreHabitsVisible] = useState(true)
   const habits = [
     { id: 'reading', name: 'Чтение', target: 20, unit: 'страниц' },
     { id: 'water', name: 'Вода', target: 8, unit: 'стаканов' },
@@ -15,7 +17,17 @@ function App() {
       <h1 className="mb-8 text-3xl font-semibold text-primary">
         My Day на React
       </h1>
-      <ul className="grid gap-4">
+      <button
+        type="button"
+        className="mb-4 min-h-12 rounded-lg bg-primary px-4 py-2 text-on-primary"
+        aria-expanded={areHabitsVisible}
+        aria-controls="habits-list"
+        // Переключает видимость списка привычек.
+        onClick={() => setAreHabitsVisible((isVisible) => !isVisible)}
+      >
+        {areHabitsVisible ? 'Скрыть привычки' : 'Показать привычки'}
+      </button>
+      <ul id="habits-list" className={areHabitsVisible ? 'grid gap-4' : 'hidden'}>
         {habits.map((habit) => (
           <li key={habit.id}>
             <HabitCard
