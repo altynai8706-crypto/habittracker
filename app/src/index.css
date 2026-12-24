@@ -82,3 +82,33 @@
     scroll-behavior: auto !important;
   }
 }
+
+@theme {
+  --color-category-sage: #e8efdf;
+  --color-category-olive: #ececda;
+  --color-category-jade: #def0e7;
+  --color-category-sand: #f4ead8;
+  --color-category-rose: #f3e2e0;
+  --color-category-sky: #e1ebef;
+  --color-category-lavender: #ece4f4;
+  --color-category-peach: #f6e5d6;
+  --color-category-mint: #e3f1e1;
+  --color-category-teal: #dfeeed;
+  --color-category-clay: #f0e3d9;
+  --color-category-plum: #efe1ed;
+}
+
+.dark {
+  --color-category-sage: #35472f;
+  --color-category-olive: #42462a;
+  --color-category-jade: #284c3d;
+  --color-category-sand: #4e432e;
+  --color-category-rose: #513b3b;
+  --color-category-sky: #304851;
+  --color-category-lavender: #44394f;
+  --color-category-peach: #4e4030;
+  --color-category-mint: #344d36;
+  --color-category-teal: #2e4c4b;
+  --color-category-clay: #503d32;
+  --color-category-plum: #4e384a;
+}

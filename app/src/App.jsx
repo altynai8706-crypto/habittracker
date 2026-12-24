@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Button } from './components/ui/button'
 import { Card, CardContent } from './components/ui/card'
 import ProfilePanel from './components/ProfilePanel.jsx'
+import EntriesPanel from './components/EntriesPanel.jsx'
 import SectionPlaceholder from './components/SectionPlaceholder.jsx'
 import { formatDate, localDate } from './lib/dates.js'
 import { greetingFor, quoteFor, tips } from './lib/content.js'
@@ -9,7 +10,7 @@ import { greetingFor, quoteFor, tips } from './lib/content.js'
 const sections = [
   { id: 'today', title: 'Мой день', text: 'Здесь будет план на сегодня, отметки и количества. Этот раздел появится на шаге 3.' },
   { id: 'goals', title: 'Цели и рост', text: 'Здесь появятся прогресс привычек и растение — на шаге 3.' },
-  { id: 'entries', title: 'Все записи', text: 'Добавление привычек и задач, категории и поиск появятся на шаге 2.' },
+  { id: 'entries', title: 'Все записи' },
   { id: 'notes', title: 'Заметки дня', text: 'Место для мыслей о сегодняшнем дне. Сохранение заметок появится на шаге 3.' },
   { id: 'history', title: 'История и рефлексия', text: 'Недели, календарь и итоги появятся на шаге 4. История пока не рассчитывается.' },
   { id: 'backup', title: 'Резервные копии', text: 'Экспорт, импорт JSON и восстановление появятся на шаге 5. Для переноса со старой страницы понадобится JSON-копия: хранилища разных адресов раздельные.' },
@@ -18,9 +19,19 @@ const sections = [
 // Собирает оболочку My Day и связывает профиль с защищённым локальным хранилищем.
 export default function App({ store }) {
   const [appearance, setAppearance] = useState(store.initial.appearance)
+  const [entries, setEntries] = useState(store.initial.entries)
+  const [entriesExpanded, setEntriesExpanded] = useState(false)
   const [error, setError] = useState(store.error)
   const [conflict, setConflict] = useState(false)
   const [clock, setClock] = useState(() => ({ date: localDate(), hour: new Date().getHours(), tip: Math.floor(Math.random() * tips.length) }))
+
+  // Сохраняет записи до обновления списка и оставляет черновик при отказе.
+  function saveEntries(next) {
+    const result = store.save('entries', next)
+    if (result.ok) { setEntries(next); setError(store.error) }
+    else setError(result.error)
+    return result
+  }
 
   // Сохраняет настройки до изменения экрана, возвращая ошибку открытому диалогу.
   function saveAppearance(next) {
@@ -78,7 +89,7 @@ export default function App({ store }) {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-8">
           <a href="#main" className="inline-flex min-h-12 items-center gap-2 rounded-lg font-semibold text-primary focus-visible:outline-2 focus-visible:outline-ring"><span aria-hidden="true">☀</span> My Day</a>
           <nav aria-label="Разделы" className="flex flex-wrap gap-2">
-            {[['today', 'Мой день'], ['entries', 'Записи'], ['notes', 'Заметки'], ['history', 'История']].map(([id, label]) => <a key={id} href={`#${id}`} className="inline-flex min-h-12 items-center rounded-lg px-4 text-sm hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring">{label}</a>)}
+            {[['today', 'Мой день'], ['entries', 'Записи'], ['notes', 'Заметки'], ['history', 'История']].map(([id, label]) => <a key={id} href={`#${id}`} onClick={() => { if (id === 'entries') setEntriesExpanded(true) }} className="inline-flex min-h-12 items-center rounded-lg px-4 text-sm hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring">{label}</a>)}
           </nav>
         </div>
       </header>
@@ -96,8 +107,8 @@ export default function App({ store }) {
               <Button variant="outline" className="min-h-12 justify-self-start px-4" onClick={() => setClock(previous => ({ ...previous, tip: (previous.tip + 1) % tips.length }))}>Ещё совет</Button>
             </CardContent></Card>
             <div className="grid min-w-0 gap-8 md:grid-cols-2">
-              {sections.map(section => <SectionPlaceholder key={section.id} id={section.id} title={section.title}>
-                <p>{section.id === 'entries' ? `${store.blocked.entries ? 'Сохранённые записи сейчас недоступны.' : store.initial.entries.entries.length === 0 ? 'Записей пока нет.' : `В хранилище записей: ${store.initial.entries.entries.length}.`} ` : ''}{section.text}</p>
+              {sections.map(section => section.id === 'entries' ? <EntriesPanel key={section.id} state={entries} appearance={appearance} onSave={saveEntries} onSaveAppearance={saveAppearance} disabled={store.blocked.entries || conflict} appearanceDisabled={store.blocked.appearance || conflict} expanded={entriesExpanded} onExpand={setEntriesExpanded} /> : <SectionPlaceholder key={section.id} id={section.id} title={section.title}>
+                <p>{section.text}</p>
               </SectionPlaceholder>)}
             </div>
           </div>
