@@ -1,4 +1,5 @@
 import { record, validAppearance, validState } from './validation.js'
+import { validBackupData } from './backup.js'
 
 export const keys = { entries: 'my-day.entries.v1', appearance: 'my-day.appearance.v2', previous: 'my-day.backup.previous.v1', pending: 'my-day.backup.pending.v1' }
 export const conflictMessage = 'Данные изменены в другой вкладке. Изменения здесь не сохранены. Скопируйте введённый текст и обновите страницу (F5).'
@@ -81,7 +82,69 @@ export function createStore(storage) {
     } catch { return { ok: false, error: 'Не удалось сохранить изменения. Ввод оставлен на странице. Проверьте свободное место и доступ к хранилищу и повторите сохранение.' } }
   }
 
-  return { initial, blocked, error: errors.join(' '), check, save }
+  // Сверяет хранилище и читает точные строки для экспорта и подтверждения замены.
+  function snapshot() {
+    if (blocked.entries || blocked.appearance) throw Error(errors.join(' ') || 'Запись отключена. Нажмите F5.')
+    const error = check()
+    if (error) throw Error(error)
+    try { return { entries: storage.getItem(keys.entries), appearance: storage.getItem(keys.appearance), previous: storage.getItem(keys.previous) } }
+    catch { throw Error('Не удалось прочитать хранилище. Проверьте доступ и нажмите F5.') }
+  }
+
+  // Возвращает проверенные данные без служебных ключей и изменений в хранилище.
+  function readBackup() {
+    const raw = snapshot()
+    const data = { entries: raw.entries === null ? null : JSON.parse(raw.entries), appearance: raw.appearance === null ? null : JSON.parse(raw.appearance) }
+    if (!validBackupData(data)) throw Error('Не удалось прочитать данные для экспорта.')
+    return data
+  }
+
+  // Читает совместимую точку восстановления, включая отсутствие прежних ключей.
+  function previousBackup() {
+    const raw = snapshot()
+    if (raw.previous === null) throw Error('Предыдущей копии пока нет. Она появится после замены данных.')
+    let saved
+    try {
+      saved = JSON.parse(raw.previous)
+      if (!record(saved) || saved.version !== 1 || !record(saved.data) || !['entries', 'appearance'].every(group => Object.hasOwn(saved.data, group) && (saved.data[group] === null || typeof saved.data[group] === 'string'))) throw Error('Invalid checkpoint')
+      const data = Object.fromEntries(['entries', 'appearance'].map(group => [group, saved.data[group] === null ? null : JSON.parse(saved.data[group])]))
+      if (!validBackupData(data)) throw Error('Invalid checkpoint')
+      return data
+    } catch { throw Error('Не удалось прочитать предыдущую копию. Она не перезаписана.') }
+  }
+
+  // Заменяет обе группы через журнал и откатывает все строки при частичном отказе.
+  function replaceBackup(data, expected) {
+    let armed = false
+    let prepared = false
+    try {
+      const before = snapshot()
+      if (!expected || ['entries', 'appearance', 'previous'].some(group => expected[group] !== before[group])) throw Error('Данные изменились после открытия подтверждения. Отмените его и выберите копию снова.')
+      if (!validBackupData(data)) throw Error('Некорректные данные резервной копии.')
+      const pair = { entries: before.entries, appearance: before.appearance }
+      prepared = true
+      storage.setItem(keys.pending, JSON.stringify({ version: 1, before: pair, previousBefore: before.previous }))
+      armed = true
+      storage.setItem(keys.previous, JSON.stringify({ version: 1, savedAt: new Date().toISOString(), data: pair }))
+      for (const group of ['entries', 'appearance']) put(storage, keys[group], data[group] === null ? null : JSON.stringify(data[group]))
+      storage.removeItem(keys.pending)
+      // До перезагрузки старый React-экран больше не должен записывать данные.
+      blocked.entries = blocked.appearance = true
+      return { ok: true }
+    } catch (error) {
+      if (armed) {
+        try { recover(storage) }
+        catch {
+          blocked.entries = blocked.appearance = true
+          return { ok: false, error: 'Замена не завершена. Прежние данные остались в журнале восстановления. Запись отключена; проверьте хранилище и нажмите F5.' }
+        }
+        return { ok: false, error: 'Не удалось заменить данные. Прежние данные восстановлены. Проверьте свободное место и доступ к хранилищу.' }
+      }
+      return { ok: false, error: prepared ? 'Не удалось создать журнал восстановления. Данные не изменены. Проверьте свободное место и доступ к хранилищу.' : error.message || 'Не удалось заменить данные. Прежние данные не изменены.' }
+    }
+  }
+
+  return { initial, blocked, error: errors.join(' '), check, save, snapshot, readBackup, previousBackup, replaceBackup }
 }
 
 // Получает localStorage с обработкой запрета доступа браузером.

@@ -8,14 +8,10 @@ import DayGoals from './components/DayGoals.jsx'
 import DayNotes from './components/DayNotes.jsx'
 import DaySummary from './components/DaySummary.jsx'
 import HistoryPanel from './components/HistoryPanel.jsx'
-import SectionPlaceholder from './components/SectionPlaceholder.jsx'
+import BackupPanel from './components/BackupPanel.jsx'
 import { formatDate, localDate } from './lib/dates.js'
 import { greetingFor, quoteFor, tips } from './lib/content.js'
 import { dayState, withToday } from './lib/day.js'
-
-const sections = [
-  { id: 'backup', title: 'Резервные копии', text: 'Экспорт, импорт JSON и восстановление появятся на шаге 5. Для переноса со старой страницы понадобится JSON-копия: хранилища разных адресов раздельные.' },
-]
 
 // Собирает оболочку My Day и связывает профиль с защищённым локальным хранилищем.
 export default function App({ store }) {
@@ -25,6 +21,8 @@ export default function App({ store }) {
   const [notesExpanded, setNotesExpanded] = useState(false)
   const [historyExpanded, setHistoryExpanded] = useState(false)
   const entriesRef = useRef(entries)
+  const unsavedNotes = useRef(new Map())
+  const unsavedReflections = useRef(new Map())
   const [error, setError] = useState(store.error)
   const [conflict, setConflict] = useState(false)
   const [clock, setClock] = useState(() => ({ date: localDate(), hour: new Date().getHours(), tip: Math.floor(Math.random() * tips.length) }))
@@ -48,13 +46,32 @@ export default function App({ store }) {
   // Повторяет сохранение заметки за её исходную дату без пересчёта прошлого плана.
   function saveNote(date, text) {
     const current = entriesRef.current
-    return saveEntries({ ...current, days: { ...current.days, [date]: { ...dayState(current, date), notes: text } } })
+    unsavedNotes.current.set(date, text)
+    const result = saveEntries({ ...current, days: { ...current.days, [date]: { ...dayState(current, date), notes: text } } })
+    if (result.ok) unsavedNotes.current.delete(date)
+    return result
   }
 
   // Записывает рефлексию за исходную неделю, сохраняя независимые снимки дней.
   function saveReflection(week, fields) {
     const current = entriesRef.current
-    return saveEntries({ ...current, reflections: { ...current.reflections, [week]: { ...fields } } })
+    unsavedReflections.current.set(week, fields)
+    const result = saveEntries({ ...current, reflections: { ...current.reflections, [week]: { ...fields } } })
+    if (result.ok) unsavedReflections.current.delete(week)
+    return result
+  }
+
+  // Повторяет сохранение всех текстовых черновиков перед резервным копированием.
+  function flushTexts() {
+    for (const [date, text] of unsavedNotes.current) {
+      const result = saveNote(date, text)
+      if (!result.ok) { setNotesExpanded(true); return { ok: false, error: 'Заметка не сохранена. Экспорт и замена остановлены. ' + result.error } }
+    }
+    for (const [week, fields] of unsavedReflections.current) {
+      const result = saveReflection(week, fields)
+      if (!result.ok) { setHistoryExpanded(true); return { ok: false, error: 'Рефлексия не сохранена. Экспорт и замена остановлены. ' + result.error } }
+    }
+    return { ok: true }
   }
 
   useEffect(() => {
@@ -154,9 +171,7 @@ export default function App({ store }) {
               <EntriesPanel state={entries} appearance={appearance} onSave={saveEntries} onSaveAppearance={saveAppearance} disabled={entriesDisabled} appearanceDisabled={appearanceDisabled} expanded={entriesExpanded} onExpand={setEntriesExpanded} />
               <DayNotes state={entries} date={clock.date} onSave={saveNote} disabled={entriesDisabled} expanded={notesExpanded} onExpand={setNotesExpanded} />
               <HistoryPanel state={entries} today={clock.date} onSaveReflection={saveReflection} disabled={entriesDisabled} expanded={historyExpanded} onExpand={setHistoryExpanded} />
-              {sections.map(section => <SectionPlaceholder key={section.id} id={section.id} title={section.title}>
-                <p>{section.text}</p>
-              </SectionPlaceholder>)}
+              <BackupPanel store={store} onFlush={flushTexts} disabled={entriesDisabled || appearanceDisabled} />
             </div>
           </div>
           <aside className="grid min-w-0 gap-8" aria-label="Профиль и настроение">
