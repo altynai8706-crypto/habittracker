@@ -1,17 +1,18 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from './components/ui/button'
 import { Card, CardContent } from './components/ui/card'
 import ProfilePanel from './components/ProfilePanel.jsx'
 import EntriesPanel from './components/EntriesPanel.jsx'
+import TodayPanel from './components/TodayPanel.jsx'
+import DayGoals from './components/DayGoals.jsx'
+import DayNotes from './components/DayNotes.jsx'
+import DaySummary from './components/DaySummary.jsx'
 import SectionPlaceholder from './components/SectionPlaceholder.jsx'
 import { formatDate, localDate } from './lib/dates.js'
 import { greetingFor, quoteFor, tips } from './lib/content.js'
+import { dayState, withToday } from './lib/day.js'
 
 const sections = [
-  { id: 'today', title: 'Мой день', text: 'Здесь будет план на сегодня, отметки и количества. Этот раздел появится на шаге 3.' },
-  { id: 'goals', title: 'Цели и рост', text: 'Здесь появятся прогресс привычек и растение — на шаге 3.' },
-  { id: 'entries', title: 'Все записи' },
-  { id: 'notes', title: 'Заметки дня', text: 'Место для мыслей о сегодняшнем дне. Сохранение заметок появится на шаге 3.' },
   { id: 'history', title: 'История и рефлексия', text: 'Недели, календарь и итоги появятся на шаге 4. История пока не рассчитывается.' },
   { id: 'backup', title: 'Резервные копии', text: 'Экспорт, импорт JSON и восстановление появятся на шаге 5. Для переноса со старой страницы понадобится JSON-копия: хранилища разных адресов раздельные.' },
 ]
@@ -21,17 +22,46 @@ export default function App({ store }) {
   const [appearance, setAppearance] = useState(store.initial.appearance)
   const [entries, setEntries] = useState(store.initial.entries)
   const [entriesExpanded, setEntriesExpanded] = useState(false)
+  const [notesExpanded, setNotesExpanded] = useState(false)
+  const entriesRef = useRef(entries)
   const [error, setError] = useState(store.error)
   const [conflict, setConflict] = useState(false)
   const [clock, setClock] = useState(() => ({ date: localDate(), hour: new Date().getHours(), tip: Math.floor(Math.random() * tips.length) }))
 
   // Сохраняет записи до обновления списка и оставляет черновик при отказе.
   function saveEntries(next) {
-    const result = store.save('entries', next)
-    if (result.ok) { setEntries(next); setError(store.error) }
+    const prepared = withToday(next, localDate())
+    const result = store.save('entries', prepared)
+    if (result.ok) { entriesRef.current = prepared; setEntries(prepared); setError(store.error) }
     else setError(result.error)
     return result
   }
+
+  // Не позволяет действию со вчерашней строки изменить новый день.
+  function saveDay(date, nextDay) {
+    if (date !== localDate()) return { ok: false, error: 'Начался новый день. Черновик оставлен с исходной датой; повторите действие в новом плане.' }
+    const current = entriesRef.current
+    return saveEntries({ ...current, days: { ...current.days, [date]: nextDay } })
+  }
+
+  // Повторяет сохранение заметки за её исходную дату без пересчёта прошлого плана.
+  function saveNote(date, text) {
+    const current = entriesRef.current
+    return saveEntries({ ...current, days: { ...current.days, [date]: { ...dayState(current, date), notes: text } } })
+  }
+
+  useEffect(() => {
+    // Создаёт реальный снимок при открытии и смене суток, сохраняя старые даты.
+    function captureToday() {
+      const current = entriesRef.current
+      const next = withToday(current, localDate())
+      if (JSON.stringify(next) === JSON.stringify(current)) return
+      const result = store.save('entries', next)
+      if (result.ok) { entriesRef.current = next; setEntries(next) }
+      else setError(result.error)
+    }
+    captureToday()
+  }, [clock.date, store])
 
   // Сохраняет настройки до изменения экрана, возвращая ошибку открытому диалогу.
   function saveAppearance(next) {
@@ -83,13 +113,17 @@ export default function App({ store }) {
 
   useEffect(() => { document.title = 'My Day — мой день' }, [])
 
+  const currentDay = { ...dayState(withToday(entries, clock.date), clock.date), date: clock.date }
+  const entriesDisabled = store.blocked.entries || conflict
+  const appearanceDisabled = store.blocked.appearance || conflict
+
   return (
     <div className="min-h-screen bg-surface text-on-surface">
       <header className="border-b border-outline bg-card">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-8">
           <a href="#main" className="inline-flex min-h-12 items-center gap-2 rounded-lg font-semibold text-primary focus-visible:outline-2 focus-visible:outline-ring"><span aria-hidden="true">☀</span> My Day</a>
           <nav aria-label="Разделы" className="flex flex-wrap gap-2">
-            {[['today', 'Мой день'], ['entries', 'Записи'], ['notes', 'Заметки'], ['history', 'История']].map(([id, label]) => <a key={id} href={`#${id}`} onClick={() => { if (id === 'entries') setEntriesExpanded(true) }} className="inline-flex min-h-12 items-center rounded-lg px-4 text-sm hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring">{label}</a>)}
+            {[['today', 'Мой день'], ['entries', 'Записи'], ['notes', 'Заметки'], ['history', 'История']].map(([id, label]) => <a key={id} href={`#${id}`} onClick={() => { if (id === 'entries') setEntriesExpanded(true); if (id === 'notes') setNotesExpanded(true) }} className="inline-flex min-h-12 items-center rounded-lg px-4 text-sm hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring">{label}</a>)}
           </nav>
         </div>
       </header>
@@ -100,6 +134,7 @@ export default function App({ store }) {
           <h1 className="break-words text-3xl font-semibold leading-tight">{greetingFor(clock.hour)}{appearance.name ? `, ${appearance.name}` : ''}!</h1>
           <p className="mt-4 text-muted-foreground">Немного внимания тому, что важно сегодня.</p>
         </div>
+        <DaySummary day={currentDay} appearance={appearance} />
         <div className="grid min-w-0 items-start gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="grid min-w-0 gap-8">
             <Card className="rounded-2xl bg-secondary text-secondary-foreground"><CardContent className="grid gap-4 pt-4">
@@ -107,7 +142,11 @@ export default function App({ store }) {
               <Button variant="outline" className="min-h-12 justify-self-start px-4" onClick={() => setClock(previous => ({ ...previous, tip: (previous.tip + 1) % tips.length }))}>Ещё совет</Button>
             </CardContent></Card>
             <div className="grid min-w-0 gap-8 md:grid-cols-2">
-              {sections.map(section => section.id === 'entries' ? <EntriesPanel key={section.id} state={entries} appearance={appearance} onSave={saveEntries} onSaveAppearance={saveAppearance} disabled={store.blocked.entries || conflict} appearanceDisabled={store.blocked.appearance || conflict} expanded={entriesExpanded} onExpand={setEntriesExpanded} /> : <SectionPlaceholder key={section.id} id={section.id} title={section.title}>
+              <TodayPanel day={currentDay} appearance={appearance} onDay={saveDay} onSaveAppearance={saveAppearance} disabled={entriesDisabled} appearanceDisabled={appearanceDisabled} />
+              <DayGoals day={currentDay} appearance={appearance} />
+              <EntriesPanel state={entries} appearance={appearance} onSave={saveEntries} onSaveAppearance={saveAppearance} disabled={entriesDisabled} appearanceDisabled={appearanceDisabled} expanded={entriesExpanded} onExpand={setEntriesExpanded} />
+              <DayNotes state={entries} date={clock.date} onSave={saveNote} disabled={entriesDisabled} expanded={notesExpanded} onExpand={setNotesExpanded} />
+              {sections.map(section => <SectionPlaceholder key={section.id} id={section.id} title={section.title}>
                 <p>{section.text}</p>
               </SectionPlaceholder>)}
             </div>
