@@ -15,7 +15,7 @@
   --color-on-primary: var(--on-primary);
   --color-outline: var(--outline);
   --color-primary: var(--primary);
-  --color-primary-foreground: var(--on-primary);
+  --color-primary-foreground: var(--primary-foreground);
   --color-card: var(--container);
   --color-card-foreground: var(--on-surface);
   --color-popover: var(--container);
@@ -32,7 +32,7 @@
   --color-destructive: var(--error);
   --radius-sm: 4px;
   --radius-md: 8px;
-  --radius-lg: 8px;
+  --radius-lg: var(--radius);
   --radius-xl: 12px;
   --radius-2xl: 16px;
   --radius-3xl: 28px;
@@ -44,6 +44,8 @@
   --container: #fffefa;
   --on-surface: #203526;
   --primary: #426b4c;
+  --primary-foreground: #ffffff;
+  --radius: 0.75rem;
   --on-primary: #ffffff;
   --secondary: #e4ecdf;
   --muted-text: #4f614e;
@@ -56,6 +58,7 @@
   --container: #202b23;
   --on-surface: #e5ebdf;
   --primary: #aed2ad;
+  --primary-foreground: #193621;
   --on-primary: #193621;
   --secondary: #303e32;
   --muted-text: #bac8b7;
