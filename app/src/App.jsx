@@ -7,13 +7,13 @@ import TodayPanel from './components/TodayPanel.jsx'
 import DayGoals from './components/DayGoals.jsx'
 import DayNotes from './components/DayNotes.jsx'
 import DaySummary from './components/DaySummary.jsx'
+import HistoryPanel from './components/HistoryPanel.jsx'
 import SectionPlaceholder from './components/SectionPlaceholder.jsx'
 import { formatDate, localDate } from './lib/dates.js'
 import { greetingFor, quoteFor, tips } from './lib/content.js'
 import { dayState, withToday } from './lib/day.js'
 
 const sections = [
-  { id: 'history', title: 'История и рефлексия', text: 'Недели, календарь и итоги появятся на шаге 4. История пока не рассчитывается.' },
   { id: 'backup', title: 'Резервные копии', text: 'Экспорт, импорт JSON и восстановление появятся на шаге 5. Для переноса со старой страницы понадобится JSON-копия: хранилища разных адресов раздельные.' },
 ]
 
@@ -23,6 +23,7 @@ export default function App({ store }) {
   const [entries, setEntries] = useState(store.initial.entries)
   const [entriesExpanded, setEntriesExpanded] = useState(false)
   const [notesExpanded, setNotesExpanded] = useState(false)
+  const [historyExpanded, setHistoryExpanded] = useState(false)
   const entriesRef = useRef(entries)
   const [error, setError] = useState(store.error)
   const [conflict, setConflict] = useState(false)
@@ -48,6 +49,12 @@ export default function App({ store }) {
   function saveNote(date, text) {
     const current = entriesRef.current
     return saveEntries({ ...current, days: { ...current.days, [date]: { ...dayState(current, date), notes: text } } })
+  }
+
+  // Записывает рефлексию за исходную неделю, сохраняя независимые снимки дней.
+  function saveReflection(week, fields) {
+    const current = entriesRef.current
+    return saveEntries({ ...current, reflections: { ...current.reflections, [week]: { ...fields } } })
   }
 
   useEffect(() => {
@@ -123,7 +130,7 @@ export default function App({ store }) {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-8">
           <a href="#main" className="inline-flex min-h-12 items-center gap-2 rounded-lg font-semibold text-primary focus-visible:outline-2 focus-visible:outline-ring"><span aria-hidden="true">☀</span> My Day</a>
           <nav aria-label="Разделы" className="flex flex-wrap gap-2">
-            {[['today', 'Мой день'], ['entries', 'Записи'], ['notes', 'Заметки'], ['history', 'История']].map(([id, label]) => <a key={id} href={`#${id}`} onClick={() => { if (id === 'entries') setEntriesExpanded(true); if (id === 'notes') setNotesExpanded(true) }} className="inline-flex min-h-12 items-center rounded-lg px-4 text-sm hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring">{label}</a>)}
+            {[['today', 'Мой день'], ['entries', 'Записи'], ['notes', 'Заметки'], ['history', 'История']].map(([id, label]) => <a key={id} href={`#${id}`} onClick={() => { if (id === 'entries') setEntriesExpanded(true); if (id === 'notes') setNotesExpanded(true); if (id === 'history') setHistoryExpanded(true) }} className="inline-flex min-h-12 items-center rounded-lg px-4 text-sm hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring">{label}</a>)}
           </nav>
         </div>
       </header>
@@ -146,6 +153,7 @@ export default function App({ store }) {
               <DayGoals day={currentDay} appearance={appearance} />
               <EntriesPanel state={entries} appearance={appearance} onSave={saveEntries} onSaveAppearance={saveAppearance} disabled={entriesDisabled} appearanceDisabled={appearanceDisabled} expanded={entriesExpanded} onExpand={setEntriesExpanded} />
               <DayNotes state={entries} date={clock.date} onSave={saveNote} disabled={entriesDisabled} expanded={notesExpanded} onExpand={setNotesExpanded} />
+              <HistoryPanel state={entries} today={clock.date} onSaveReflection={saveReflection} disabled={entriesDisabled} expanded={historyExpanded} onExpand={setHistoryExpanded} />
               {sections.map(section => <SectionPlaceholder key={section.id} id={section.id} title={section.title}>
                 <p>{section.text}</p>
               </SectionPlaceholder>)}
